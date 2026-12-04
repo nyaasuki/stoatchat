@@ -73,6 +73,7 @@
 部署时在 compose 里把 `api` 和 `events` 两个服务的 `image` 换成上面两个即可。第一次推送后，如果 GitHub 上这两个包是私有的，需要在包设置里改成 Public，服务器才能匿名拉取。
 
 上游自己的 CI/发布流程（用的是上游的自建 runner 和密钥）已加上 `github.repository_owner == 'stoatchat'` 判断，在本分支不会运行。
+上游的 `backport.yml`（`pull_request_target` 触发，给上游的 release 分支做回移）在 fork 里每次关闭 PR 都会启动失败，已直接删除。
 各服务 Dockerfile 的 `FROM` 改为读取 `BASE_IMAGE` 构建参数（默认值仍是上游镜像），方便用自己的 base 镜像构建。
 
 ## 同步上游
