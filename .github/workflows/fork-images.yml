@@ -7,12 +7,12 @@ name: Fork images (ghcr.io/nyaasuki)
 # Images:
 #   ghcr.io/<owner>/stoat-api
 #   ghcr.io/<owner>/stoat-events
-# Tags: `latest` (main), `sha-<short sha>`, and the git tag name for `fork-v*` tags.
+# Tags: `latest` (custom branch), `sha-<short sha>`, and the git tag name for `fork-v*` tags.
 
 on:
   push:
     branches:
-      - main
+      - custom
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
@@ -88,7 +88,7 @@ jobs:
         with:
           images: ${{ steps.names.outputs.api }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/custom' }}
             type=sha,prefix=sha-
             type=ref,event=tag
 
@@ -110,7 +110,7 @@ jobs:
         with:
           images: ${{ steps.names.outputs.events }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/custom' }}
             type=sha,prefix=sha-
             type=ref,event=tag
 
