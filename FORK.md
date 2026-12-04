@@ -1,7 +1,15 @@
 # nyaasuki/stoatchat 分支改动说明
 
-这是 [stoatchat/stoatchat](https://github.com/stoatchat/stoatchat) 的自用分支，只服务于自建实例，不向上游提交。
+这是 [stoatchat/stoatchat](https://github.com/stoatchat/stoatchat) 的自用 fork，只服务于自建实例，不向上游提交。
 相比上游只多了下面三件事，其他行为保持一致。
+
+## 分支约定
+
+| 分支 | 用途 |
+| --- | --- |
+| `main` | 只用来同步上游，内容始终与 `stoatchat/stoatchat` 的 `main` 一致，不放自己的改动 |
+| `custom` | 我们自己的版本（默认分支），所有改动都提 PR 到这里，镜像从这里构建 |
+| `claude/*` 等 | 临时开发分支，合并进 `custom` 后可以删除 |
 
 ## 1. 正在玩的游戏（`status.activity`）
 
@@ -63,12 +71,12 @@
 
 ## 3. 镜像构建
 
-`.github/workflows/fork-images.yml` 在推送到 `main`、打 `fork-v*` tag 或手动触发时，用 GitHub 自带机器构建 amd64 镜像：
+`.github/workflows/fork-images.yml` 在推送到 `custom`、打 `fork-v*` tag 或手动触发时，用 GitHub 自带机器构建 amd64 镜像：
 
 - `ghcr.io/nyaasuki/stoat-api`（delta）
 - `ghcr.io/nyaasuki/stoat-events`（bonfire）
 
-标签：`latest`（main）、`sha-<7 位提交>`、tag 名。其他服务（autumn、january、crond、pushd 等）继续用官方镜像，数据格式向后兼容（新增字段官方服务会忽略）。
+标签：`latest`（custom）、`sha-<7 位提交>`、tag 名。其他服务（autumn、january、crond、pushd 等）继续用官方镜像，数据格式向后兼容（新增字段官方服务会忽略）。
 
 部署时在 compose 里把 `api` 和 `events` 两个服务的 `image` 换成上面两个即可。第一次推送后，如果 GitHub 上这两个包是私有的，需要在包设置里改成 Public，服务器才能匿名拉取。
 
@@ -78,9 +86,23 @@
 
 ## 同步上游
 
-```bash
-git remote add upstream https://github.com/stoatchat/stoatchat.git   # 只用于拉取
-git fetch upstream && git merge upstream/main
-```
+1. 先把 `main` 同步到上游：在 GitHub 仓库页面点 **Sync fork → Update branch**，或者本地：
+
+   ```bash
+   git remote add upstream https://github.com/stoatchat/stoatchat.git   # 只用于拉取，只需加一次
+   git fetch upstream
+   git push origin upstream/main:main                                    # main 只做快进，不提交别的东西
+   ```
+
+2. 再把 `main` 合并进 `custom`，走 PR 方便看冲突和 CI：
+
+   ```bash
+   git checkout -b sync/upstream-$(date +%Y%m%d) origin/custom
+   git merge origin/main
+   git push -u origin HEAD        # 然后开 PR：base 选 nyaasuki/stoatchat 的 custom
+   ```
+
+   开 PR 时注意 base 仓库要选 `nyaasuki/stoatchat`，GitHub 网页默认会选上游。
 
 冲突一般只会出现在 `crates/core/models/src/v0/users.rs`、`crates/core/database/src/models/users/`、`crates/core/database/src/util/bridge/v0.rs` 和上面提到的 workflow 文件。
+上游以后新增的 workflow 如果在 fork 里跑不起来，照着现有的做法给 job 加 `github.repository_owner == 'stoatchat'` 判断即可。
