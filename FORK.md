@@ -84,6 +84,12 @@
 上游的 `backport.yml`（`pull_request_target` 触发，给上游的 release 分支做回移）在 fork 里每次关闭 PR 都会启动失败，已直接删除。
 各服务 Dockerfile 的 `FROM` 改为读取 `BASE_IMAGE` 构建参数（默认值仍是上游镜像），方便用自己的 base 镜像构建。
 
+## 版本号
+
+`crates/delta` 和 `crates/bonfire` 的版本写成 `<上游版本>-custom`（目前 `0.16.5-custom`），`GET /api/` 返回的就是这个值。
+上游 `main` 不随发版改 `Cargo.toml`（一直是 0.16.0），所以由我们手动维护。注意 `main` 实际已包含 0.16.5 之后上游尚未发版的改动（例如动态限流、危险操作的 MFA 检查）。
+同步上游后如果上游发了新版，把这两个版本号改成新的上游版本加 `-custom`。
+
 ## 同步上游
 
 1. 先把 `main` 同步到上游：在 GitHub 仓库页面点 **Sync fork → Update branch**，或者本地：

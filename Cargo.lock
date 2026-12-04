@@ -7456,7 +7456,7 @@ dependencies = [
 
 [[package]]
 name = "revolt-bonfire"
-version = "0.16.0"
+version = "0.16.5-custom"
 dependencies = [
  "async-channel",
  "async-tungstenite",
@@ -7594,7 +7594,7 @@ dependencies = [
 
 [[package]]
 name = "revolt-delta"
-version = "0.16.0"
+version = "0.16.5-custom"
 dependencies = [
  "async-channel",
  "bitfield",
