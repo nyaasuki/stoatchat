@@ -44,6 +44,9 @@ auto_derived_partial!(
         /// Bitfield of user badges
         #[serde(skip_serializing_if = "Option::is_none")]
         pub badges: Option<i32>,
+        /// Custom badges granted to this user (fork addition)
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub custom_badges: Option<Vec<String>>,
         /// User's current status
         #[serde(skip_serializing_if = "Option::is_none")]
         pub status: Option<UserStatus>,
@@ -78,6 +81,7 @@ auto_derived!(
         Avatar,
         StatusText,
         StatusPresence,
+        StatusActivity,
         ProfileContent,
         ProfileBackground,
         DisplayName,
@@ -129,6 +133,36 @@ auto_derived!(
         /// Current presence option
         #[serde(skip_serializing_if = "Option::is_none")]
         pub presence: Option<Presence>,
+        /// Current activity, e.g. the game being played (fork addition)
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub activity: Option<UserActivity>,
+    }
+
+    /// Kind of activity
+    #[derive(Default)]
+    pub enum ActivityType {
+        #[default]
+        Playing,
+        Listening,
+        Watching,
+    }
+
+    /// User's current activity
+    pub struct UserActivity {
+        /// Kind of activity
+        #[serde(rename = "type", default)]
+        pub activity_type: ActivityType,
+        /// Name of the game or application
+        pub name: String,
+        /// Identifier of the application
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub application_id: Option<String>,
+        /// Icon URL
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub icon_url: Option<String>,
+        /// When the activity started
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub started_at: Option<Timestamp>,
     }
 
     /// User's profile
@@ -199,6 +233,7 @@ impl Default for User {
             avatar: Default::default(),
             relations: Default::default(),
             badges: Default::default(),
+            custom_badges: Default::default(),
             status: Default::default(),
             profile: Default::default(),
             flags: Default::default(),
@@ -716,6 +751,11 @@ impl User {
                     x.presence = None;
                 }
             }
+            FieldsUser::StatusActivity => {
+                if let Some(x) = self.status.as_mut() {
+                    x.activity = None;
+                }
+            }
             FieldsUser::ProfileContent => {
                 if let Some(x) = self.profile.as_mut() {
                     x.content = None;
@@ -829,6 +869,7 @@ impl User {
                 FieldsUser::Avatar,
                 FieldsUser::StatusText,
                 FieldsUser::StatusPresence,
+                FieldsUser::StatusActivity,
                 FieldsUser::ProfileContent,
                 FieldsUser::ProfileBackground,
                 FieldsUser::Suspension,

@@ -10,6 +10,8 @@ permissions:
 jobs:
   release:
     name: Create GitHub release
+    # Fork: only run upstream's pipeline in stoatchat/stoatchat
+    if: github.repository_owner == 'stoatchat'
     runs-on: ubuntu-latest
     steps:
       - id: app-token

@@ -1,0 +1,85 @@
+# nyaasuki/stoatchat 分支改动说明
+
+这是 [stoatchat/stoatchat](https://github.com/stoatchat/stoatchat) 的自用分支，只服务于自建实例，不向上游提交。
+相比上游只多了下面三件事，其他行为保持一致。
+
+## 1. 正在玩的游戏（`status.activity`）
+
+用户的 `status` 多了一个可选的 `activity` 字段：
+
+```jsonc
+{
+  "status": {
+    "text": "自定义状态",
+    "presence": "Online",
+    "activity": {
+      "type": "Playing",                 // Playing | Listening | Watching，默认 Playing
+      "name": "Stardew Valley",          // 1–128 字
+      "application_id": "steam:413150",  // 可选，1–64 字，客户端自定义的应用标识
+      "icon_url": "https://…/icon.png",  // 可选，必须是 https，最长 512
+      "started_at": "2026-12-04T12:00:00Z" // 可选，不传则由服务器填当前时间
+    }
+  }
+}
+```
+
+- **设置**：`PATCH /users/@me`，body 为 `{ "status": { "activity": { … } } }`。只改 activity 时不会动自定义状态文字，反之亦然。
+- **清除**：`PATCH /users/@me`，body 为 `{ "remove": ["StatusActivity"] }`。
+- **推送**：通过现有的 `UserUpdate` 事件下发（`data.status` 是完整的新 status，清除时 `clear` 里带 `StatusActivity`），能看到对方自定义状态的人就能看到。
+- **隐私与清理**：
+  - 状态为隐身（`Invisible`）时服务器不会保存 activity。
+  - 对其他人，只有对方在线时才返回 activity；离线时自动隐藏。
+  - 用户最后一个 WebSocket 连接断开时，events 服务会自动清除 activity。
+  - 客户端仍应在游戏退出、或程序关闭前主动清除（用户可能同时开着网页端，桌面端断开不一定是最后一个连接）。
+
+## 2. 自定义徽章（`custom_badges`）
+
+上游的 `badges` 位图不变。另外新增一张实例级徽章表，用户对象多了 `custom_badges: string[]`（为空时不返回）。
+
+```jsonc
+// GET /custom/badges   （不需要登录）
+[
+  {
+    "_id": "sakura",            // 小写字母、数字、_、-，最多 32 字
+    "name": "樱花",
+    "description": "早期测试者",  // 可选
+    "icon_url": "https://…",    // 可选；客户端对已知 id 优先用内置像素图标
+    "order": 1                  // 排序，小的在前
+  }
+]
+```
+
+管理接口（需要 `privileged` 账号，可用 `stoat-admin.sh admin <用户>` 设置）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `PUT` | `/custom/badges/<id>` | 新建或覆盖徽章，body：`{ name, description?, icon_url?, order? }` |
+| `DELETE` | `/custom/badges/<id>` | 删除徽章，并从所有用户身上收回 |
+| `PUT` | `/users/<user>/custom_badges/<id>` | 发放徽章，返回更新后的用户 |
+| `DELETE` | `/users/<user>/custom_badges/<id>` | 收回徽章，返回更新后的用户 |
+
+发放和收回会触发该用户的 `UserUpdate` 事件（`data.custom_badges` 为完整列表）。重复发放或收回不存在的徽章返回 `NoEffect`（400），发放不存在的徽章返回 `NotFound`（404）。
+徽章定义本身的增删不推送事件，客户端启动时拉一次 `GET /custom/badges` 即可，遇到不认识的 id 直接忽略。
+
+## 3. 镜像构建
+
+`.github/workflows/fork-images.yml` 在推送到 `main`、打 `fork-v*` tag 或手动触发时，用 GitHub 自带机器构建 amd64 镜像：
+
+- `ghcr.io/nyaasuki/stoat-api`（delta）
+- `ghcr.io/nyaasuki/stoat-events`（bonfire）
+
+标签：`latest`（main）、`sha-<7 位提交>`、tag 名。其他服务（autumn、january、crond、pushd 等）继续用官方镜像，数据格式向后兼容（新增字段官方服务会忽略）。
+
+部署时在 compose 里把 `api` 和 `events` 两个服务的 `image` 换成上面两个即可。第一次推送后，如果 GitHub 上这两个包是私有的，需要在包设置里改成 Public，服务器才能匿名拉取。
+
+上游自己的 CI/发布流程（用的是上游的自建 runner 和密钥）已加上 `github.repository_owner == 'stoatchat'` 判断，在本分支不会运行。
+各服务 Dockerfile 的 `FROM` 改为读取 `BASE_IMAGE` 构建参数（默认值仍是上游镜像），方便用自己的 base 镜像构建。
+
+## 同步上游
+
+```bash
+git remote add upstream https://github.com/stoatchat/stoatchat.git   # 只用于拉取
+git fetch upstream && git merge upstream/main
+```
+
+冲突一般只会出现在 `crates/core/models/src/v0/users.rs`、`crates/core/database/src/models/users/`、`crates/core/database/src/util/bridge/v0.rs` 和上面提到的 workflow 文件。

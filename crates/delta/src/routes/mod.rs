@@ -135,7 +135,8 @@ fn custom_openapi_spec() -> OpenApi {
           {
             "name": "Customisation",
             "tags": [
-              "Emojis"
+              "Emojis",
+              "Custom Badges"
             ]
           },
           {

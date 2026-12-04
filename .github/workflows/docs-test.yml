@@ -6,6 +6,8 @@ on:
 jobs:
   test-deploy:
     name: Test deployment
+    # Fork: only run upstream's pipeline in stoatchat/stoatchat
+    if: github.repository_owner == 'stoatchat'
     runs-on: ubuntu-latest
     defaults:
       run:

@@ -17,7 +17,7 @@ use revolt_config::report_internal_error;
 use revolt_database::{
     events::{client::EventV1, server::ClientMessage},
     iso8601_timestamp::Timestamp,
-    Database, User, UserHint,
+    Database, FieldsUser, User, UserHint,
 };
 use revolt_presence::{create_session, delete_session};
 
@@ -200,6 +200,26 @@ pub async fn client(db: &'static Database, stream: TcpStream, addr: SocketAddr) 
     // If this was the last session, notify other users that we just went offline.
     if last_session {
         state.broadcast_presence_change(false).await;
+        clear_activity(db, &user_id).await;
+    }
+}
+
+/// Clear the user's activity (e.g. game being played) once they go offline
+async fn clear_activity(db: &'static Database, user_id: &str) {
+    let Ok(mut user) = db.fetch_user(user_id).await else {
+        return;
+    };
+
+    if user
+        .status
+        .as_ref()
+        .is_some_and(|status| status.activity.is_some())
+    {
+        report_internal_error!(
+            user.update(db, Default::default(), vec![FieldsUser::StatusActivity])
+                .await
+        )
+        .ok();
     }
 }
 
