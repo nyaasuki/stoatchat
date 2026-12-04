@@ -7,6 +7,7 @@ mod channel_invites;
 mod channel_unreads;
 mod channel_webhooks;
 mod channels;
+mod custom_badges;
 mod discover_requests;
 mod emojis;
 mod file_hashes;
@@ -33,6 +34,7 @@ pub use channel_invites::*;
 pub use channel_unreads::*;
 pub use channel_webhooks::*;
 pub use channels::*;
+pub use custom_badges::*;
 pub use discover_requests::*;
 pub use emojis::*;
 pub use file_hashes::*;
@@ -65,6 +67,7 @@ pub trait AbstractDatabase:
     + channel_invites::AbstractChannelInvites
     + channel_unreads::AbstractChannelUnreads
     + channel_webhooks::AbstractWebhooks
+    + custom_badges::AbstractCustomBadges
     + emojis::AbstractEmojis
     + file_hashes::AbstractAttachmentHashes
     + files::AbstractAttachments

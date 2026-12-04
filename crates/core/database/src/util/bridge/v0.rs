@@ -1094,6 +1094,15 @@ impl crate::User {
         };
 
         let badges = self.get_badges().await;
+        let online = can_see_profile
+            && revolt_presence::is_online(&self.id).await
+            && !matches!(
+                self.status,
+                Some(crate::UserStatus {
+                    presence: Some(crate::Presence::Invisible),
+                    ..
+                })
+            );
 
         User {
             username: self.username,
@@ -1115,17 +1124,10 @@ impl crate::User {
                 vec![]
             },
             badges,
-            online: can_see_profile
-                && revolt_presence::is_online(&self.id).await
-                && !matches!(
-                    self.status,
-                    Some(crate::UserStatus {
-                        presence: Some(crate::Presence::Invisible),
-                        ..
-                    })
-                ),
+            custom_badges: self.custom_badges.unwrap_or_default(),
+            online,
             status: if can_see_profile {
-                self.status.and_then(|status| status.into(true))
+                self.status.and_then(|status| status.into_public(online))
             } else {
                 None
             },
@@ -1169,6 +1171,15 @@ impl crate::User {
         };
 
         let badges = self.get_badges().await;
+        let online = can_see_profile
+            && is_online
+            && !matches!(
+                self.status,
+                Some(crate::UserStatus {
+                    presence: Some(crate::Presence::Invisible),
+                    ..
+                })
+            );
 
         User {
             username: self.username,
@@ -1178,17 +1189,10 @@ impl crate::User {
             avatar: self.avatar.map(|file| file.into()),
             relations: vec![],
             badges,
-            online: can_see_profile
-                && is_online
-                && !matches!(
-                    self.status,
-                    Some(crate::UserStatus {
-                        presence: Some(crate::Presence::Invisible),
-                        ..
-                    })
-                ),
+            custom_badges: self.custom_badges.unwrap_or_default(),
+            online,
             status: if can_see_profile {
-                self.status.and_then(|status| status.into(true))
+                self.status.and_then(|status| status.into_public(online))
             } else {
                 None
             },
@@ -1203,6 +1207,14 @@ impl crate::User {
     /// Convert user object into user model without presence information
     pub async fn into_known_static(self, is_online: bool) -> User {
         let badges = self.get_badges().await;
+        let online = is_online
+            && !matches!(
+                self.status,
+                Some(crate::UserStatus {
+                    presence: Some(crate::Presence::Invisible),
+                    ..
+                })
+            );
 
         User {
             username: self.username,
@@ -1212,15 +1224,9 @@ impl crate::User {
             avatar: self.avatar.map(|file| file.into()),
             relations: vec![],
             badges,
-            online: is_online
-                && !matches!(
-                    self.status,
-                    Some(crate::UserStatus {
-                        presence: Some(crate::Presence::Invisible),
-                        ..
-                    })
-                ),
-            status: self.status.and_then(|status| status.into(true)),
+            custom_badges: self.custom_badges.unwrap_or_default(),
+            online,
+            status: self.status.and_then(|status| status.into_public(online)),
             flags: self.flags.unwrap_or_default() as u32,
             privileged: self.privileged,
             bot: self.bot.map(|bot| bot.into()),
@@ -1248,6 +1254,7 @@ impl crate::User {
                 })
                 .unwrap_or_default(),
             badges,
+            custom_badges: self.custom_badges.unwrap_or_default(),
             online: (force_online || revolt_presence::is_online(&self.id).await)
                 && !matches!(
                     self.status,
@@ -1284,6 +1291,7 @@ impl From<User> for crate::User {
             avatar: value.avatar.map(Into::into),
             relations: None,
             badges: Some(value.badges as i32),
+            custom_badges: Some(value.custom_badges),
             status: value.status.map(Into::into),
             profile: None,
             flags: Some(value.flags as i32),
@@ -1311,6 +1319,7 @@ impl From<crate::PartialUser> for PartialUser {
                     .collect()
             }),
             badges: value.badges.map(|badges| badges as u32),
+            custom_badges: value.custom_badges,
             status: value.status.and_then(|status| status.into(false)),
             flags: value.flags.map(|flags| flags as u32),
             privileged: value.privileged,
@@ -1329,6 +1338,7 @@ impl From<FieldsUser> for crate::FieldsUser {
             FieldsUser::ProfileBackground => crate::FieldsUser::ProfileBackground,
             FieldsUser::ProfileContent => crate::FieldsUser::ProfileContent,
             FieldsUser::StatusPresence => crate::FieldsUser::StatusPresence,
+            FieldsUser::StatusActivity => crate::FieldsUser::StatusActivity,
             FieldsUser::StatusText => crate::FieldsUser::StatusText,
             FieldsUser::DisplayName => crate::FieldsUser::DisplayName,
             FieldsUser::Pronouns => crate::FieldsUser::Pronouns,
@@ -1345,6 +1355,7 @@ impl From<crate::FieldsUser> for FieldsUser {
             crate::FieldsUser::ProfileBackground => FieldsUser::ProfileBackground,
             crate::FieldsUser::ProfileContent => FieldsUser::ProfileContent,
             crate::FieldsUser::StatusPresence => FieldsUser::StatusPresence,
+            crate::FieldsUser::StatusActivity => FieldsUser::StatusActivity,
             crate::FieldsUser::StatusText => FieldsUser::StatusText,
             crate::FieldsUser::DisplayName => FieldsUser::DisplayName,
             crate::FieldsUser::Pronouns => FieldsUser::Pronouns,
@@ -1403,9 +1414,22 @@ impl From<Presence> for crate::Presence {
 }
 
 impl crate::UserStatus {
+    /// Convert into the API model as seen by other users
+    ///
+    /// Activities are only shown while the user is visibly online, so a stale
+    /// activity (e.g. left behind by a crashed events server) never leaks.
+    fn into_public(mut self, online: bool) -> Option<UserStatus> {
+        if !online {
+            self.activity = None;
+        }
+
+        self.into(true)
+    }
+
     fn into(self, discard_invisible: bool) -> Option<UserStatus> {
         let status = UserStatus {
             text: self.text,
+            activity: self.activity.map(Into::into),
             presence: self.presence.and_then(|presence| {
                 if discard_invisible && presence == crate::Presence::Invisible {
                     None
@@ -1415,7 +1439,7 @@ impl crate::UserStatus {
             }),
         };
 
-        if status.text.is_none() && status.presence.is_none() {
+        if status.text.is_none() && status.presence.is_none() && status.activity.is_none() {
             None
         } else {
             Some(status)
@@ -1428,6 +1452,51 @@ impl From<UserStatus> for crate::UserStatus {
         crate::UserStatus {
             text: value.text,
             presence: value.presence.map(|presence| presence.into()),
+            activity: value.activity.map(Into::into),
+        }
+    }
+}
+
+impl From<crate::ActivityType> for ActivityType {
+    fn from(value: crate::ActivityType) -> Self {
+        match value {
+            crate::ActivityType::Playing => ActivityType::Playing,
+            crate::ActivityType::Listening => ActivityType::Listening,
+            crate::ActivityType::Watching => ActivityType::Watching,
+        }
+    }
+}
+
+impl From<ActivityType> for crate::ActivityType {
+    fn from(value: ActivityType) -> Self {
+        match value {
+            ActivityType::Playing => crate::ActivityType::Playing,
+            ActivityType::Listening => crate::ActivityType::Listening,
+            ActivityType::Watching => crate::ActivityType::Watching,
+        }
+    }
+}
+
+impl From<crate::UserActivity> for UserActivity {
+    fn from(value: crate::UserActivity) -> Self {
+        UserActivity {
+            activity_type: value.activity_type.into(),
+            name: value.name,
+            application_id: value.application_id,
+            icon_url: value.icon_url,
+            started_at: value.started_at,
+        }
+    }
+}
+
+impl From<UserActivity> for crate::UserActivity {
+    fn from(value: UserActivity) -> Self {
+        crate::UserActivity {
+            activity_type: value.activity_type.into(),
+            name: value.name,
+            application_id: value.application_id,
+            icon_url: value.icon_url,
+            started_at: value.started_at,
         }
     }
 }
@@ -1738,5 +1807,17 @@ impl From<WebPushSubscription> for crate::WebPushSubscription {
 impl From<crate::PartialEmoji> for PartialEmoji {
     fn from(value: crate::PartialEmoji) -> Self {
         PartialEmoji { name: value.name }
+    }
+}
+
+impl From<crate::CustomBadge> for CustomBadge {
+    fn from(value: crate::CustomBadge) -> Self {
+        CustomBadge {
+            id: value.id,
+            name: value.name,
+            description: value.description,
+            icon_url: value.icon_url,
+            order: value.order,
+        }
     }
 }

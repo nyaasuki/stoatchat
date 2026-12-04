@@ -19,6 +19,11 @@ pub static RE_USERNAME: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\p{L}|[\d_.-])
 /// Block newline and carriage return
 pub static RE_DISPLAY_NAME: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[^\u200B\n\r]+$").unwrap());
 
+/// Regex for icon URLs supplied by clients (activity icons, custom badge icons)
+///
+/// Only allow https links without whitespace
+pub static RE_HTTPS_URL: Lazy<Regex> = Lazy::new(|| Regex::new(r"^https://[^\s]+$").unwrap());
+
 auto_derived_partial!(
     /// User
     pub struct User {
@@ -53,6 +58,14 @@ auto_derived_partial!(
             serde(skip_serializing_if = "crate::if_zero_u32", default)
         )]
         pub badges: u32,
+        /// Custom badges (ids of entries in the custom badge list)
+        ///
+        /// Fork addition: see `GET /custom/badges` for the badge definitions
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        pub custom_badges: Vec<String>,
         /// User's current status
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub status: Option<UserStatus>,
@@ -89,6 +102,7 @@ auto_derived!(
         Avatar,
         StatusText,
         StatusPresence,
+        StatusActivity,
         ProfileContent,
         ProfileBackground,
         DisplayName,
@@ -152,6 +166,49 @@ auto_derived!(
         /// Current presence option
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub presence: Option<Presence>,
+        /// Current activity (e.g. the game the user is playing)
+        ///
+        /// Fork addition. Cleared automatically when the user goes offline.
+        #[cfg_attr(feature = "validator", validate)]
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub activity: Option<UserActivity>,
+    }
+
+    /// Kind of activity
+    #[derive(Default)]
+    pub enum ActivityType {
+        /// Playing a game
+        #[default]
+        Playing,
+        /// Listening to something
+        Listening,
+        /// Watching something
+        Watching,
+    }
+
+    /// User's current activity, such as the game they are playing
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct UserActivity {
+        /// Kind of activity
+        #[cfg_attr(feature = "serde", serde(rename = "type", default))]
+        pub activity_type: ActivityType,
+        /// Name of the game or application
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub name: String,
+        /// Identifier of the application, e.g. a detectable app id or `steam:<appid>`
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 64)))]
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub application_id: Option<String>,
+        /// Icon to display alongside the activity (https only)
+        #[cfg_attr(
+            feature = "validator",
+            validate(length(min = 1, max = 512), regex = "RE_HTTPS_URL")
+        )]
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub icon_url: Option<String>,
+        /// When the activity started
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub started_at: Option<Timestamp>,
     }
 
     /// User's profile

@@ -1,5 +1,6 @@
+use revolt_database::iso8601_timestamp::Timestamp;
 use revolt_database::FieldsUser;
-use revolt_database::{util::reference::Reference, Database, File, PartialUser, User};
+use revolt_database::{util::reference::Reference, Database, File, PartialUser, Presence, User};
 use revolt_models::v0;
 use revolt_result::{create_error, Result};
 use rocket::serde::json::Json;
@@ -103,6 +104,20 @@ pub async fn edit(
             new_status.presence = Some(presence.into());
         }
 
+        if let Some(mut activity) = status.activity {
+            // Default the start time to now if the client didn't provide one
+            if activity.started_at.is_none() {
+                activity.started_at = Some(Timestamp::now_utc());
+            }
+
+            new_status.activity = Some(activity.into());
+        }
+
+        // Never broadcast an activity while appearing offline
+        if new_status.presence == Some(Presence::Invisible) {
+            new_status.activity = None;
+        }
+
         partial.status = Some(new_status);
     }
 
@@ -129,4 +144,153 @@ pub async fn edit(
     .await?;
 
     Ok(Json(user.into_self(false).await))
+}
+
+#[cfg(test)]
+mod test {
+    use crate::util::test::TestHarness;
+    use revolt_models::v0;
+    use rocket::http::{ContentType, Header, Status};
+
+    #[rocket::async_test]
+    async fn set_and_clear_activity() {
+        let harness = TestHarness::new().await;
+        let (_, session, _) = harness.new_user().await;
+
+        let response = harness
+            .client
+            .patch("/users/@me")
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .header(ContentType::JSON)
+            .body(
+                json!({
+                    "status": {
+                        "text": "hello",
+                        "activity": {
+                            "name": "Stardew Valley",
+                            "application_id": "steam:413150",
+                            "icon_url": "https://example.com/icon.png"
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .dispatch()
+            .await;
+
+        assert_eq!(response.status(), Status::Ok);
+        let user: v0::User = response.into_json().await.expect("`User`");
+        let status = user.status.expect("status");
+        let activity = status.activity.expect("activity");
+        assert_eq!(activity.name, "Stardew Valley");
+        assert_eq!(activity.activity_type, v0::ActivityType::Playing);
+        assert!(activity.started_at.is_some(), "start time defaults to now");
+        assert_eq!(status.text.as_deref(), Some("hello"));
+
+        // Editing the status text keeps the activity
+        let response = harness
+            .client
+            .patch("/users/@me")
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .header(ContentType::JSON)
+            .body(json!({ "status": { "text": "brb" } }).to_string())
+            .dispatch()
+            .await;
+        let user: v0::User = response.into_json().await.expect("`User`");
+        assert!(user.status.unwrap().activity.is_some());
+
+        // Clearing the activity keeps the status text
+        let response = harness
+            .client
+            .patch("/users/@me")
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .header(ContentType::JSON)
+            .body(json!({ "remove": ["StatusActivity"] }).to_string())
+            .dispatch()
+            .await;
+
+        assert_eq!(response.status(), Status::Ok);
+        let user: v0::User = response.into_json().await.expect("`User`");
+        let status = user.status.expect("status");
+        assert!(status.activity.is_none());
+        assert_eq!(status.text.as_deref(), Some("brb"));
+    }
+
+    #[rocket::async_test]
+    async fn reject_invalid_activity() {
+        let harness = TestHarness::new().await;
+        let (_, session, _) = harness.new_user().await;
+
+        for activity in [
+            json!({ "name": "" }),
+            json!({ "name": "Game", "icon_url": "http://insecure.example.com/a.png" }),
+            json!({ "name": "x".repeat(129) }),
+        ] {
+            let response = harness
+                .client
+                .patch("/users/@me")
+                .header(Header::new("x-session-token", session.token.to_string()))
+                .header(ContentType::JSON)
+                .body(json!({ "status": { "activity": activity } }).to_string())
+                .dispatch()
+                .await;
+
+            assert_eq!(response.status(), Status::BadRequest);
+        }
+    }
+
+    #[rocket::async_test]
+    async fn invisible_drops_activity() {
+        let harness = TestHarness::new().await;
+        let (_, session, _) = harness.new_user().await;
+
+        let response = harness
+            .client
+            .patch("/users/@me")
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .header(ContentType::JSON)
+            .body(
+                json!({
+                    "status": {
+                        "presence": "Invisible",
+                        "activity": { "name": "Secret Game" }
+                    }
+                })
+                .to_string(),
+            )
+            .dispatch()
+            .await;
+
+        assert_eq!(response.status(), Status::Ok);
+        let user: v0::User = response.into_json().await.expect("`User`");
+        assert!(user.status.and_then(|status| status.activity).is_none());
+    }
+
+    #[rocket::async_test]
+    async fn activity_hidden_from_others_while_offline() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (_, _, other) = harness.new_user().await;
+
+        harness
+            .client
+            .patch("/users/@me")
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .header(ContentType::JSON)
+            .body(json!({ "status": { "text": "hi", "activity": { "name": "Game" } } }).to_string())
+            .dispatch()
+            .await;
+
+        let stored = harness.db.fetch_user(&user.id).await.expect("`User`");
+
+        // Visible while online
+        let seen = stored.clone().into_known(&other, true).await;
+        assert!(seen.status.and_then(|status| status.activity).is_some());
+
+        // Hidden while offline, but the status text stays
+        let seen = stored.into_known(&other, false).await;
+        let status = seen.status.expect("status");
+        assert!(status.activity.is_none());
+        assert_eq!(status.text.as_deref(), Some("hi"));
+    }
 }

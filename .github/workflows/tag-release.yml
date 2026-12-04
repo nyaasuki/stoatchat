@@ -8,6 +8,8 @@ permissions: {}
 jobs:
   tag:
     name: Tag release
+    # Fork: only run upstream's pipeline in stoatchat/stoatchat
+    if: github.repository_owner == 'stoatchat'
     runs-on: ubuntu-latest
     steps:
       - name: Check this is a release branch

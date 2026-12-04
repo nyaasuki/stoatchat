@@ -199,7 +199,14 @@ impl AbstractUsers for MongoDb {
         partial: &PartialUser,
         remove: Vec<FieldsUser>,
     ) -> Result<()> {
-        if remove.contains(&FieldsUser::StatusText) && partial.status.is_some() {
+        let removes_status_field = remove.iter().any(|field| {
+            matches!(
+                field,
+                FieldsUser::StatusText | FieldsUser::StatusPresence | FieldsUser::StatusActivity
+            )
+        });
+
+        if removes_status_field && partial.status.is_some() {
             // stupid-ass workaround to fix mongo conflicting the same item
             let _: Result<()> = query!(
                 self,
@@ -335,6 +342,7 @@ impl IntoDocumentPath for FieldsUser {
             FieldsUser::ProfileContent => "profile.content",
             FieldsUser::StatusPresence => "status.presence",
             FieldsUser::StatusText => "status.text",
+            FieldsUser::StatusActivity => "status.activity",
             FieldsUser::DisplayName => "display_name",
             FieldsUser::Pronouns => "pronouns",
             FieldsUser::Suspension => "suspended_until",

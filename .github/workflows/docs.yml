@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     name: Build Docusaurus
+    # Fork: only run upstream's pipeline in stoatchat/stoatchat
+    if: github.repository_owner == 'stoatchat'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -41,6 +43,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
 
+    # Fork: only run upstream's pipeline in stoatchat/stoatchat
+    if: github.repository_owner == 'stoatchat'
     runs-on: ubuntu-latest
     steps:
       - name: Deploy to GitHub Pages

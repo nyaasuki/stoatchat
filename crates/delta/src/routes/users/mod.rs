@@ -12,8 +12,10 @@ mod fetch_user;
 mod fetch_user_flags;
 mod find_mutual;
 mod get_default_avatar;
+mod grant_custom_badge;
 mod open_dm;
 mod remove_friend;
+mod revoke_custom_badge;
 mod send_friend_request;
 mod unblock_user;
 
@@ -37,5 +39,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         block_user::block,
         unblock_user::unblock,
         send_friend_request::send_friend_request,
+        // Custom Badges (fork addition)
+        grant_custom_badge::grant_custom_badge,
+        revoke_custom_badge::revoke_custom_badge,
     ]
 }

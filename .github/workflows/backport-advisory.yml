@@ -12,7 +12,7 @@ jobs:
   backport:
     name: Backport advisory fixes
     if: >-
-      ${{ contains(join(github.event.commits.*.message, ' '), 'Merge commit from fork') }}
+      ${{ github.repository_owner == 'stoatchat' && contains(join(github.event.commits.*.message, ' '), 'Merge commit from fork') }}
     runs-on: ubuntu-latest
     steps:
       - id: app-token
