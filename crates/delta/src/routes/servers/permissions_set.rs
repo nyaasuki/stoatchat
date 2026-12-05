@@ -5,7 +5,8 @@ use revolt_database::{
 };
 use revolt_models::v0;
 use revolt_permissions::{
-    calculate_server_permissions, ChannelPermission, Override, OverrideField,
+    calculate_server_permissions, is_self_assignable_allow, ChannelPermission, Override,
+    OverrideField,
 };
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
@@ -30,10 +31,10 @@ pub async fn set_role_permission(
 
     let mut server = target.as_server(db).await?;
 
-    let (current_value, rank) = server
+    let (current_value, rank, self_assignable) = server
         .roles
         .get(&role_id)
-        .map(|x| (x.permissions, x.rank))
+        .map(|x| (x.permissions, x.rank, x.self_assignable))
         .ok_or_else(|| create_error!(NotFound))?;
 
     let mut query = DatabasePermissionQuery::new(db, &user).server(&server);
@@ -44,6 +45,11 @@ pub async fn set_role_permission(
     // Prevent us from editing roles above us
     if rank <= query.get_member_rank().unwrap_or(i64::MIN) {
         return Err(create_error!(NotElevated));
+    }
+
+    // Self-assignable roles can't carry authority
+    if self_assignable && !is_self_assignable_allow(data.permissions.allow as i64) {
+        return Err(create_error!(SelfAssignableRoleTooPowerful));
     }
 
     // Ensure we have access to grant these permissions forwards

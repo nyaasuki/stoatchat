@@ -270,6 +270,11 @@ impl Member {
         let mut value = i64::MAX;
         for role in &self.roles {
             if let Some(role) = server.roles.get(role) {
+                // Self-assignable roles carry no authority, so they never raise a member's rank
+                if role.self_assignable {
+                    continue;
+                }
+
                 if role.rank < value {
                     value = role.rank;
                 }

@@ -1,7 +1,7 @@
 # nyaasuki/stoatchat 分支改动说明
 
 这是 [stoatchat/stoatchat](https://github.com/stoatchat/stoatchat) 的自用 fork，只服务于自建实例，不向上游提交。
-相比上游只多了下面三件事，其他行为保持一致。
+相比上游多了下面这些改动，其他行为保持一致。
 
 ## 分支约定
 
@@ -82,6 +82,54 @@
 - 纯英文等查询仍走原来的全文索引，行为不变
 
 实现见 `crates/core/database/src/models/messages/search.rs`。频道消息量很大时子串匹配会慢一些，以当前规模不是问题。
+
+## 新成员引导与自领身份组
+
+### 可自领的身份组（`Role.self_assignable`）
+
+身份组多了 `self_assignable: bool`（为 false 时不返回）。成员可以自己拿或放下这类身份组，不需要 `AssignRoles` 权限。
+
+- **设置**：`PATCH /servers/<id>/roles/<role>`，body `{ "self_assignable": true }`。和改其他字段一样需要 `ManageRole`，并且只能改排在自己下面的身份组。机器人托管的身份组不能设。
+- **权限上限**：可自领的身份组只能开下面这些权限（服务器级和任何频道的覆盖都算）：
+  查看频道、读历史、发消息、邀请、发链接预览、上传文件、回应、连接/说话/视频/收听语音、改自己的昵称和头像、用外部表情。
+  - 身份组已经有别的权限时，设为可自领会被拒绝（`SelfAssignableRoleTooPowerful`，400）。
+  - 已经是可自领的身份组，再给它开别的权限（`PUT /servers/<id>/permissions/<role>`、`PUT /channels/<id>/permissions/<role>`）也会被拒绝。拒绝的只是"允许"，"禁止"随便设。
+  - 以后上游新加的权限位默认都不在名单里。
+- **不算排名**：可自领的身份组不参与成员排名的计算，所以自己拿一个排得很高的身份组既不能去管别人，也不能躲过踢出和封禁。
+- **自己拿 / 放下**：`PATCH /servers/<id>/self_roles`，body `{ "add": [role…], "remove": [role…] }`，只改自己，返回自己的成员对象，并触发 `ServerMemberUpdate`。里面有任何一个不是可自领的身份组就整个拒绝（`RoleNotSelfAssignable`，403）；不存在的身份组返回 `InvalidRole`。
+
+### 服务器引导（`Server.onboarding`）
+
+```jsonc
+{
+  "onboarding": {
+    "enabled": true,
+    "welcome": "欢迎来玩！",             // 可选，最多 2000 字
+    "rules_channel": "<频道 id>",       // 可选，必须是本服务器的频道
+    "questions": [                      // 最多 5 个
+      {
+        "id": "games",                  // 1–32 字，问题之间不能重复
+        "title": "你玩什么游戏？",       // 1–100 字
+        "multiple": true,               // 可以多选
+        "required": false,              // 必须回答
+        "options": [                    // 1–10 个
+          {
+            "id": "mc",                 // 1–32 字，同一问题内不能重复
+            "label": "Minecraft",       // 1–50 字
+            "emoji": "⛏️",              // 可选
+            "description": "生存服",    // 可选，最多 100 字
+            "roles": ["<身份组 id>"]    // 最多 5 个，必须都是可自领的身份组
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- **设置**：`PATCH /servers/<id>`，body `{ "onboarding": { … } }`（整体替换），需要 `ManageServer`；清除用 `{ "remove": ["Onboarding"] }`。通过 `ServerUpdate` 推送。
+- 选项里填了不是可自领的身份组会被拒绝（`RoleNotSelfAssignable`）。之后身份组被改成不可自领的话，客户端应当跳过它。
+- 成员是否已经看过引导由客户端自己记（桌面端存在同步设置里），服务器不记录。
 
 ## 3. 镜像构建
 
