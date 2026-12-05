@@ -183,6 +183,8 @@ pub enum ErrorType {
     NotOwner,
     IsElevated,
     CannotRemoveOwnChannelView,
+    RoleNotSelfAssignable,
+    SelfAssignableRoleTooPowerful,
 
     // ? General errors
     DatabaseError {

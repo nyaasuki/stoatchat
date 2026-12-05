@@ -4,7 +4,10 @@ use revolt_database::{
     AuditLogEntryAction, Database, User,
 };
 use revolt_models::v0;
-use revolt_permissions::{ChannelPermission, Override, OverrideField, PermissionQuery, calculate_channel_permissions};
+use revolt_permissions::{
+    calculate_channel_permissions, is_self_assignable_allow, ChannelPermission, Override,
+    OverrideField, PermissionQuery,
+};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 
@@ -41,6 +44,11 @@ pub async fn set_role_permissions(
                 && role.rank <= query.get_member_rank().unwrap_or(i64::MIN)
             {
                 return Err(create_error!(NotElevated));
+            }
+
+            // Self-assignable roles can't carry authority, not even in one channel
+            if role.self_assignable && !is_self_assignable_allow(data.permissions.allow as i64) {
+                return Err(create_error!(SelfAssignableRoleTooPowerful));
             }
 
             let current_value: Override = role.permissions.into();

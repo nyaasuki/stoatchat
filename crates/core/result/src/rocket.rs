@@ -76,6 +76,8 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::NotOwner => Status::Forbidden,
             ErrorType::IsElevated => Status::Forbidden,
             ErrorType::CannotRemoveOwnChannelView => Status::Forbidden,
+            ErrorType::RoleNotSelfAssignable => Status::Forbidden,
+            ErrorType::SelfAssignableRoleTooPowerful => Status::BadRequest,
 
             ErrorType::DatabaseError { .. } => Status::InternalServerError,
             ErrorType::InternalError => Status::InternalServerError,

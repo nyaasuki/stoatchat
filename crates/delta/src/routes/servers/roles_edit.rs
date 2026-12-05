@@ -1,10 +1,12 @@
 use revolt_database::{
     util::{permissions::DatabasePermissionQuery, reference::Reference},
     voice::{sync_voice_permissions, VoiceClient},
-    AuditLogEntryAction, Database, FieldsRole, PartialRole, User, File
+    AuditLogEntryAction, Channel, Database, FieldsRole, PartialRole, User, File
 };
 use revolt_models::v0;
-use revolt_permissions::{calculate_server_permissions, ChannelPermission};
+use revolt_permissions::{
+    calculate_server_permissions, is_self_assignable_allow, ChannelPermission,
+};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use validator::Validate;
@@ -51,9 +53,34 @@ pub async fn edit(
             colour,
             hoist,
             icon,
+            self_assignable,
             remove,
             ..
         } = data;
+
+        // Members may only hand themselves roles that carry no authority
+        if self_assignable == Some(true) && !role.self_assignable {
+            if role.is_managed() {
+                return Err(create_error!(InvalidOperation));
+            }
+
+            if !is_self_assignable_allow(role.permissions.a) {
+                return Err(create_error!(SelfAssignableRoleTooPowerful));
+            }
+
+            for channel in db.fetch_channels(&server.channels).await? {
+                if let Channel::TextChannel {
+                    role_permissions, ..
+                } = &channel
+                {
+                    if let Some(field) = role_permissions.get(&role_id) {
+                        if !is_self_assignable_allow(field.a) {
+                            return Err(create_error!(SelfAssignableRoleTooPowerful));
+                        }
+                    }
+                }
+            }
+        }
 
         if remove.contains(&v0::FieldsRole::Icon) {
             if let Some(existing_icon) = &role.icon {
@@ -71,6 +98,7 @@ pub async fn edit(
             colour,
             hoist,
             icon: final_icon,
+            self_assignable,
             ..Default::default()
         };
 

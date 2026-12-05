@@ -21,6 +21,7 @@ mod roles_delete;
 mod roles_edit;
 mod roles_edit_positions;
 mod roles_fetch;
+mod roles_self;
 mod server_ack;
 mod server_create;
 mod server_delete;
@@ -52,6 +53,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         permissions_set_default::set_default_server_permissions,
         emoji_list::list_emoji,
         roles_edit_positions::edit_role_ranks,
+        roles_self::edit_self_roles,
         audit_log_query::query,
         discover::discover_add::discover_add,
         discover::discover_get::discover_get,

@@ -73,6 +73,8 @@ impl IntoResponse for Error {
             ErrorType::NotOwner => StatusCode::FORBIDDEN,
             ErrorType::IsElevated => StatusCode::FORBIDDEN,
             ErrorType::CannotRemoveOwnChannelView => StatusCode::FORBIDDEN,
+            ErrorType::RoleNotSelfAssignable => StatusCode::FORBIDDEN,
+            ErrorType::SelfAssignableRoleTooPowerful => StatusCode::BAD_REQUEST,
 
             ErrorType::DatabaseError { .. } => StatusCode::INTERNAL_SERVER_ERROR,
             ErrorType::InternalError => StatusCode::INTERNAL_SERVER_ERROR,

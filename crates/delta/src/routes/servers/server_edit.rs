@@ -42,6 +42,7 @@ pub async fn edit(
         && data.icon.is_none()
         && data.banner.is_none()
         && data.system_messages.is_none()
+        && data.onboarding.is_none()
         && data.categories.is_none()
         // && data.nsfw.is_none()
         && data.flags.is_none()
@@ -56,6 +57,7 @@ pub async fn edit(
         || data.icon.is_some()
         || data.banner.is_some()
         || data.system_messages.is_some()
+        || data.onboarding.is_some()
         || data.analytics.is_some()
         || !data.remove.is_empty()
     {
@@ -92,6 +94,7 @@ pub async fn edit(
         banner,
         categories,
         system_messages,
+        onboarding,
         flags,
         // nsfw,
         discoverable,
@@ -105,6 +108,7 @@ pub async fn edit(
         description,
         categories: categories.map(|v| v.into_iter().map(Into::into).collect()),
         system_messages: system_messages.map(Into::into),
+        onboarding: onboarding.map(Into::into),
         flags,
         // nsfw,
         discoverable,
@@ -131,6 +135,37 @@ pub async fn edit(
         for id in system_messages.clone().into_channel_ids() {
             if !server.channels.contains(&id) {
                 return Err(create_error!(NotFound));
+            }
+        }
+    }
+
+    if let Some(onboarding) = &partial.onboarding {
+        if let Some(id) = &onboarding.rules_channel {
+            if !server.channels.contains(id) {
+                return Err(create_error!(NotFound));
+            }
+        }
+
+        // Ids must be unique, and every role handed out must be self-assignable
+        let mut question_ids = HashSet::new();
+        for question in &onboarding.questions {
+            if !question_ids.insert(&question.id) {
+                return Err(create_error!(InvalidOperation));
+            }
+
+            let mut option_ids = HashSet::new();
+            for option in &question.options {
+                if !option_ids.insert(&option.id) {
+                    return Err(create_error!(InvalidOperation));
+                }
+
+                for role_id in &option.roles {
+                    match server.roles.get(role_id) {
+                        Some(role) if role.self_assignable => {}
+                        Some(_) => return Err(create_error!(RoleNotSelfAssignable)),
+                        None => return Err(create_error!(InvalidRole)),
+                    }
+                }
             }
         }
     }
