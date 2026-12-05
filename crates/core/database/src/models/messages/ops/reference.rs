@@ -53,7 +53,7 @@ impl AbstractMessages for ReferenceDb {
 
                 if let Some(query) = &query.filter.query {
                     if let Some(content) = &message.content {
-                        if !content.to_lowercase().contains(query) {
+                        if !crate::search::content_matches(content, query) {
                             return false;
                         }
                     } else {

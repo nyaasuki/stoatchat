@@ -69,6 +69,20 @@
 发放和收回会触发该用户的 `UserUpdate` 事件（`data.custom_badges` 为完整列表）。重复发放或收回不存在的徽章返回 `NoEffect`（400），发放不存在的徽章返回 `NotFound`（404）。
 徽章定义本身的增删不推送事件，客户端启动时拉一次 `GET /custom/badges` 即可，遇到不认识的 id 直接忽略。
 
+## 消息搜索支持中文
+
+上游的消息搜索（`POST /channels/<id>/search` 的 `query`）用 MongoDB 全文索引，它按空格和标点切词，中文、日文、韩文整句会被当成一个词，所以搜其中几个字永远搜不到。
+
+本分支的做法：**查询里只要含中日韩文字，就改用不区分大小写的子串匹配**，范围限定在当前频道。
+
+- 空格分隔的多个词都要出现（`原神 启动`）
+- `"带空格的短语"` 作为一个整体匹配
+- `-词` 排除包含该词的消息
+- 这种搜索没有相关度分数，`sort: "Relevance"` 时按最新排序
+- 纯英文等查询仍走原来的全文索引，行为不变
+
+实现见 `crates/core/database/src/models/messages/search.rs`。频道消息量很大时子串匹配会慢一些，以当前规模不是问题。
+
 ## 3. 镜像构建
 
 `.github/workflows/fork-images.yml` 在推送到 `custom`、打 `fork-v*` tag 或手动触发时，用 GitHub 自带机器构建 amd64 镜像：
