@@ -43,14 +43,26 @@ impl AbstractMessages for MongoDb {
         }
 
         let is_search_query = if let Some(query) = query.filter.query {
-            filter.insert(
-                "$text",
-                doc! {
-                    "$search": query
-                },
-            );
+            if crate::search::needs_substring_search(&query) {
+                // Fork: the text index can't split CJK text into words,
+                // fall back to substring matching within the channel
+                match crate::search::substring_filter(&query) {
+                    Some(substring) => filter.extend(substring),
+                    None => return Ok(vec![]),
+                }
 
-            true
+                // No text score to sort by
+                false
+            } else {
+                filter.insert(
+                    "$text",
+                    doc! {
+                        "$search": query
+                    },
+                );
+
+                true
+            }
         } else {
             false
         };

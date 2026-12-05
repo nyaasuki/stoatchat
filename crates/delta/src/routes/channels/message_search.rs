@@ -74,3 +74,86 @@ pub async fn search(
     .await
     .map(Json)
 }
+
+#[cfg(test)]
+mod test {
+    use crate::util::test::TestHarness;
+    use revolt_database::Message;
+    use revolt_models::v0;
+    use rocket::http::{ContentType, Header, Status};
+    use ulid::Ulid;
+
+    async fn search(
+        harness: &TestHarness,
+        token: &str,
+        channel: &str,
+        query: &str,
+    ) -> Vec<String> {
+        let response = harness
+            .client
+            .post(format!("/channels/{channel}/search"))
+            .header(Header::new("x-session-token", token.to_string()))
+            .header(ContentType::JSON)
+            .body(json!({ "query": query, "sort": "Relevance" }).to_string())
+            .dispatch()
+            .await;
+
+        assert_eq!(response.status(), Status::Ok);
+        let messages: v0::BulkMessageResponse = response.into_json().await.expect("messages");
+        let v0::BulkMessageResponse::JustMessages(messages) = messages else {
+            panic!("expected plain message list");
+        };
+
+        let mut contents: Vec<String> = messages
+            .into_iter()
+            .filter_map(|message| message.content)
+            .collect();
+        contents.sort();
+        contents
+    }
+
+    #[rocket::async_test]
+    async fn search_cjk_substrings() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (server, channels) = harness.new_server(&user).await;
+        let (channel, _, _) = harness.new_message(&user, &server, channels).await;
+
+        for content in ["今晚一起玩原神吗", "原神启动！", "明天打崩坏", "Genshin 启动"] {
+            harness
+                .db
+                .insert_message(&Message {
+                    id: Ulid::new().to_string(),
+                    channel: channel.id().to_string(),
+                    author: user.id.clone(),
+                    content: Some(content.to_string()),
+                    ..Default::default()
+                })
+                .await
+                .expect("message inserted");
+        }
+
+        let token = session.token.as_str();
+        let channel = channel.id();
+
+        assert_eq!(
+            search(&harness, token, channel, "原神").await,
+            vec!["今晚一起玩原神吗", "原神启动！"]
+        );
+        assert_eq!(
+            search(&harness, token, channel, "原神 -今晚").await,
+            vec!["原神启动！"]
+        );
+        assert_eq!(
+            search(&harness, token, channel, "genshin 启动").await,
+            vec!["Genshin 启动"]
+        );
+        assert!(search(&harness, token, channel, "星穹").await.is_empty());
+
+        // Queries without CJK still go through the text index
+        assert_eq!(
+            search(&harness, token, channel, "genshin").await,
+            vec!["Genshin 启动"]
+        );
+    }
+}
