@@ -293,7 +293,7 @@ async fn calculate_members_permissions<'a>(
             .iter()
             .filter(|(id, _)| member.roles.contains(id))
             .map(|(_, role)| {
-                let v: Override = role.permissions.into();
+                let v: Override = role.effective_override(role.permissions).into();
                 (role.rank, v)
             })
             .collect::<Vec<(i64, Override)>>();
@@ -309,7 +309,7 @@ async fn calculate_members_permissions<'a>(
             .filter(|(id, _)| member.roles.contains(id))
             .filter_map(|(id, permission)| {
                 query.server.roles.get(id).map(|role| {
-                    let v: Override = (*permission).into();
+                    let v: Override = role.effective_override(*permission).into();
                     (role.rank, v)
                 })
             })
@@ -345,7 +345,7 @@ fn calculate_server_permissions(server: &Server, user: &User, member: &Member) -
         .iter()
         .filter(|(id, _)| member.roles.contains(id))
         .map(|(_, role)| {
-            let v: Override = role.permissions.into();
+            let v: Override = role.effective_override(role.permissions).into();
             (role.rank, v)
         })
         .collect::<Vec<(i64, Override)>>();

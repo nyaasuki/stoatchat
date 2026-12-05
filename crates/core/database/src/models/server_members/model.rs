@@ -231,6 +231,30 @@ impl Member {
         Ok(())
     }
 
+    /// Add and remove roles without overwriting changes made at the same time,
+    /// then tell everyone the roles the member ended up with
+    pub async fn edit_roles(&mut self, db: &Database, add: &[String], remove: &[String]) -> Result<()> {
+        let stored = db.edit_member_roles(&self.id, add, remove).await?;
+        self.roles = stored.roles;
+        self.publish_roles().await;
+        Ok(())
+    }
+
+    /// Tell everyone the roles this member has now
+    pub async fn publish_roles(&self) {
+        EventV1::ServerMemberUpdate {
+            id: self.id.clone().into(),
+            data: PartialMember {
+                roles: Some(self.roles.clone()),
+                ..Default::default()
+            }
+            .into(),
+            clear: vec![],
+        }
+        .p(self.id.server.clone())
+        .await;
+    }
+
     pub fn remove_field(&mut self, field: &FieldsMember) {
         match field {
             FieldsMember::JoinedAt => {}

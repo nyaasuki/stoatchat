@@ -174,6 +174,18 @@ impl AbstractChannels for ReferenceDb {
 
     // Delete a channel
     async fn delete_channel(&self, channel: &Channel) -> Result<()> {
+        if let Channel::TextChannel { id, server, .. } = channel {
+            let mut servers = self.servers.lock().await;
+            if let Some(server) = servers.get_mut(server) {
+                server.channels.retain(|channel| channel != id);
+                if let Some(onboarding) = &mut server.onboarding {
+                    if onboarding.rules_channel.as_ref() == Some(id) {
+                        onboarding.rules_channel = None;
+                    }
+                }
+            }
+        }
+
         let mut channels = self.channels.lock().await;
         if channels.remove(channel.id()).is_some() {
             Ok(())

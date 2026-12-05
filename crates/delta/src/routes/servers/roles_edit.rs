@@ -109,8 +109,22 @@ pub async fn edit(
 
         let before = role.generate_diff(&partial, &remove);
 
+        let was_self_assignable = role.self_assignable;
         role.update(db, &server.id, partial.clone(), remove)
             .await?;
+
+        // A role that stops being self-assignable may be given authority later,
+        // so take it back from everyone now. Moderators can hand it out again on purpose.
+        if was_self_assignable && self_assignable == Some(false) {
+            let holders = db
+                .fetch_all_members_with_roles(&server.id, &[role_id.clone()])
+                .await?;
+            db.remove_role_from_members(&server.id, &role_id).await?;
+            for mut member in holders {
+                member.roles.retain(|id| id != &role_id);
+                member.publish_roles().await;
+            }
+        }
 
         AuditLogEntryAction::RoleEdit {
             role: role_id.clone(),

@@ -291,6 +291,24 @@ impl AbstractChannels for MongoDb {
                 }
             }
 
+            // Rules channel used by the onboarding
+            if server
+                .onboarding
+                .as_ref()
+                .and_then(|onboarding| onboarding.rules_channel.as_ref())
+                == Some(&id)
+            {
+                let unset = update.get_document_mut("$unset").ok();
+                match unset {
+                    Some(unset) => {
+                        unset.insert("onboarding.rules_channel", 1_i32);
+                    }
+                    None => {
+                        update.insert("$unset", doc! { "onboarding.rules_channel": 1_i32 });
+                    }
+                }
+            }
+
             self.col::<Document>("servers")
                 .update_one(
                     doc! {

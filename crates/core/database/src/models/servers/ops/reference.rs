@@ -124,6 +124,14 @@ impl AbstractServers for ReferenceDb {
     async fn delete_role(&self, server_id: &str, role_id: &str) -> Result<()> {
         let mut servers = self.servers.lock().await;
         if let Some(server) = servers.get_mut(server_id) {
+            if let Some(onboarding) = &mut server.onboarding {
+                for question in &mut onboarding.questions {
+                    for option in &mut question.options {
+                        option.roles.retain(|role| role != role_id);
+                    }
+                }
+            }
+
             if server.roles.remove(role_id).is_some() {
                 Ok(())
             } else {

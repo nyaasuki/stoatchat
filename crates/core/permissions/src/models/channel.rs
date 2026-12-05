@@ -192,3 +192,8 @@ pub static SELF_ASSIGNABLE_PERMISSIONS: Lazy<u64> = Lazy::new(|| {
 pub fn is_self_assignable_allow(allow: i64) -> bool {
     (allow as u64) & !*SELF_ASSIGNABLE_PERMISSIONS == 0
 }
+
+/// Drop anything a self-assignable role may not grant from an allow bitfield
+pub fn mask_self_assignable_allow(allow: i64) -> i64 {
+    ((allow as u64) & *SELF_ASSIGNABLE_PERMISSIONS) as i64
+}

@@ -6,7 +6,7 @@ use redis_kiss::{
     AsyncCommands,
 };
 use revolt_models::v0::{self, DataCreateServerChannel};
-use revolt_permissions::{OverrideField, DEFAULT_PERMISSION_SERVER};
+use revolt_permissions::{mask_self_assignable_allow, OverrideField, DEFAULT_PERMISSION_SERVER};
 use revolt_result::Result;
 use ulid::Ulid;
 
@@ -439,6 +439,20 @@ impl Server {
 }
 
 impl Role {
+    /// The permissions this role really grants with the given override.
+    /// A self-assignable role never grants more than the self-assignable whitelist,
+    /// even if its stored permissions were changed some other way.
+    pub fn effective_override(&self, field: OverrideField) -> OverrideField {
+        if self.self_assignable {
+            OverrideField {
+                a: mask_self_assignable_allow(field.a),
+                d: field.d,
+            }
+        } else {
+            field
+        }
+    }
+
     /// Into optional struct
     pub fn into_optional(self) -> PartialRole {
         PartialRole {
