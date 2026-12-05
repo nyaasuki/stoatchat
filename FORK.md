@@ -1,7 +1,7 @@
 # nyaasuki/stoatchat 分支改动说明
 
 这是 [stoatchat/stoatchat](https://github.com/stoatchat/stoatchat) 的自用 fork，只服务于自建实例，不向上游提交。
-相比上游只多了下面三件事，其他行为保持一致。
+相比上游多了下面这些改动，其他行为保持一致。
 
 ## 分支约定
 
@@ -82,6 +82,60 @@
 - 纯英文等查询仍走原来的全文索引，行为不变
 
 实现见 `crates/core/database/src/models/messages/search.rs`。频道消息量很大时子串匹配会慢一些，以当前规模不是问题。
+
+## 新成员引导与自领身份组
+
+### 可自领的身份组（`Role.self_assignable`）
+
+身份组多了 `self_assignable: bool`（为 false 时不返回）。成员可以自己拿或放下这类身份组，不需要 `AssignRoles` 权限。
+
+- **设置**：`PATCH /servers/<id>/roles/<role>`，body `{ "self_assignable": true }`。和改其他字段一样需要 `ManageRole`，并且只能改排在自己下面的身份组。机器人托管的身份组不能设。
+- **权限上限**：可自领的身份组只能开下面这些权限（服务器级和任何频道的覆盖都算）：
+  查看频道、读历史、发消息、邀请、发链接预览、上传文件、回应、连接/说话/视频/收听语音、改自己的昵称和头像、用外部表情。
+  - 身份组已经有别的权限时，设为可自领会被拒绝（`SelfAssignableRoleTooPowerful`，400）。
+  - 已经是可自领的身份组，再给它开别的权限（`PUT /servers/<id>/permissions/<role>`、`PUT /channels/<id>/permissions/<role>`）也会被拒绝。拒绝的只是"允许"，"禁止"随便设。
+  - 以后上游新加的权限位默认都不在名单里。
+- **权限计算时再截一次**：可自领的身份组在算权限时，"允许"只保留上面的名单（服务器级和频道覆盖都截），就算数据库里被别的途径写进了管理权限也不生效。
+- **关掉可自领会收回**：把身份组改回不可自领时，所有成员身上的这个身份组会被一并拿掉（各自推送 `ServerMemberUpdate`），之后再给它开管理权限也不会落到当初自己领的人身上。想保留的成员由管理员重新手动分配。
+- **不算排名**：可自领的身份组不参与成员排名的计算，所以自己拿一个排得很高的身份组既不能去管别人，也不能躲过踢出和封禁。
+- **自己拿 / 放下**：`PATCH /servers/<id>/self_roles`，body `{ "add": [role…], "remove": [role…] }`，只改自己，返回自己的成员对象，并触发 `ServerMemberUpdate`。增删是原子的（`$pull` / `$addToSet`），不会把同时被管理员改过的身份组覆盖回去；`add` 和 `remove` 合计最多 300 个，重复的会去掉。写完后会再查一次，如果期间身份组被改成不可自领，会把刚加上的撤回并返回 `RoleNotSelfAssignable`。里面有任何一个不是可自领的身份组就整个拒绝（`RoleNotSelfAssignable`，403）；不存在的身份组返回 `InvalidRole`。
+
+### 服务器引导（`Server.onboarding`）
+
+```jsonc
+{
+  "onboarding": {
+    "enabled": true,
+    "welcome": "欢迎来玩！",             // 可选，最多 2000 字
+    "rules_channel": "<频道 id>",       // 可选，必须是本服务器的频道
+    "questions": [                      // 最多 5 个
+      {
+        "id": "games",                  // 1–32 字，问题之间不能重复
+        "title": "你玩什么游戏？",       // 1–100 字
+        "multiple": true,               // 可以多选
+        "required": false,              // 必须回答
+        "options": [                    // 1–10 个
+          {
+            "id": "mc",                 // 1–32 字，同一问题内不能重复
+            "label": "Minecraft",       // 1–50 字
+            "emoji": "⛏️",              // 可选
+            "description": "生存服",    // 可选，最多 100 字
+            "roles": ["<身份组 id>"]    // 最多 5 个，必须都是可自领的身份组
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- **设置**：`PATCH /servers/<id>`，body `{ "onboarding": { … } }`（整体替换），需要 `ManageServer`；清除用 `{ "remove": ["Onboarding"] }`。通过 `ServerUpdate` 推送。
+- 同一请求里既设置又 `remove: ["Onboarding"]` 会直接返回 `FailedValidation`；校验都通过之后才会删除旧的图标和横幅。
+- 选项里填了不是可自领的身份组会被拒绝（`RoleNotSelfAssignable`）。之后身份组被改成不可自领的话，客户端应当跳过它。
+- 删除身份组时会从所有选项里去掉它；删除规则频道时会清掉 `rules_channel`。
+- 空的 `PATCH /servers/<id>`（什么都不改）和获取服务器一样要求是成员，否则 404，免得外人借此读到引导配置。
+- 语音：通话中权限变化重新同步时，`can_publish_data` 保持为 false（和加入时发的令牌一致）。上游原来会在同步时把它打开。
+- 成员是否已经看过引导由客户端自己记（桌面端存在同步设置里），服务器不记录。
 
 ## 3. 镜像构建
 

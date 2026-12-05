@@ -831,6 +831,7 @@ impl crate::Server {
             analytics: self.analytics,
             discoverable: self.discoverable,
             approximate_member_count,
+            onboarding: self.onboarding.map(|v| v.into()),
         }
     }
 }
@@ -859,6 +860,7 @@ impl From<Server> for crate::Server {
             nsfw: value.nsfw,
             analytics: value.analytics,
             discoverable: value.discoverable,
+            onboarding: value.onboarding.map(|v| v.into()),
         }
     }
 }
@@ -886,6 +888,7 @@ impl From<crate::PartialServer> for PartialServer {
             analytics: value.analytics,
             discoverable: value.discoverable,
             approximate_member_count: None,
+            onboarding: value.onboarding.map(|v| v.into()),
         }
     }
 }
@@ -912,6 +915,7 @@ impl From<PartialServer> for crate::PartialServer {
             nsfw: value.nsfw,
             analytics: value.analytics,
             discoverable: value.discoverable,
+            onboarding: value.onboarding.map(|v| v.into()),
         }
     }
 }
@@ -924,6 +928,7 @@ impl From<crate::FieldsServer> for FieldsServer {
             crate::FieldsServer::Description => FieldsServer::Description,
             crate::FieldsServer::Icon => FieldsServer::Icon,
             crate::FieldsServer::SystemMessages => FieldsServer::SystemMessages,
+            crate::FieldsServer::Onboarding => FieldsServer::Onboarding,
         }
     }
 }
@@ -936,6 +941,7 @@ impl From<FieldsServer> for crate::FieldsServer {
             FieldsServer::Description => crate::FieldsServer::Description,
             FieldsServer::Icon => crate::FieldsServer::Icon,
             FieldsServer::SystemMessages => crate::FieldsServer::SystemMessages,
+            FieldsServer::Onboarding => crate::FieldsServer::Onboarding,
         }
     }
 }
@@ -982,6 +988,76 @@ impl From<SystemMessageChannels> for crate::SystemMessageChannels {
     }
 }
 
+impl From<crate::Onboarding> for Onboarding {
+    fn from(value: crate::Onboarding) -> Self {
+        Onboarding {
+            enabled: value.enabled,
+            welcome: value.welcome,
+            rules_channel: value.rules_channel,
+            questions: value.questions.into_iter().map(|q| q.into()).collect(),
+        }
+    }
+}
+
+impl From<Onboarding> for crate::Onboarding {
+    fn from(value: Onboarding) -> Self {
+        crate::Onboarding {
+            enabled: value.enabled,
+            welcome: value.welcome,
+            rules_channel: value.rules_channel,
+            questions: value.questions.into_iter().map(|q| q.into()).collect(),
+        }
+    }
+}
+
+impl From<crate::OnboardingQuestion> for OnboardingQuestion {
+    fn from(value: crate::OnboardingQuestion) -> Self {
+        OnboardingQuestion {
+            id: value.id,
+            title: value.title,
+            multiple: value.multiple,
+            required: value.required,
+            options: value.options.into_iter().map(|o| o.into()).collect(),
+        }
+    }
+}
+
+impl From<OnboardingQuestion> for crate::OnboardingQuestion {
+    fn from(value: OnboardingQuestion) -> Self {
+        crate::OnboardingQuestion {
+            id: value.id,
+            title: value.title,
+            multiple: value.multiple,
+            required: value.required,
+            options: value.options.into_iter().map(|o| o.into()).collect(),
+        }
+    }
+}
+
+impl From<crate::OnboardingOption> for OnboardingOption {
+    fn from(value: crate::OnboardingOption) -> Self {
+        OnboardingOption {
+            id: value.id,
+            label: value.label,
+            emoji: value.emoji,
+            description: value.description,
+            roles: value.roles,
+        }
+    }
+}
+
+impl From<OnboardingOption> for crate::OnboardingOption {
+    fn from(value: OnboardingOption) -> Self {
+        crate::OnboardingOption {
+            id: value.id,
+            label: value.label,
+            emoji: value.emoji,
+            description: value.description,
+            roles: value.roles,
+        }
+    }
+}
+
 impl From<crate::Role> for Role {
     fn from(value: crate::Role) -> Self {
         Role {
@@ -993,6 +1069,7 @@ impl From<crate::Role> for Role {
             rank: value.rank,
             icon: value.icon.map(|f| f.into()),
             owner: value.owner,
+            self_assignable: value.self_assignable,
         }
     }
 }
@@ -1008,6 +1085,7 @@ impl From<Role> for crate::Role {
             rank: value.rank,
             icon: value.icon.map(|f| f.into()),
             owner: value.owner,
+            self_assignable: value.self_assignable,
         }
     }
 }
@@ -1023,6 +1101,7 @@ impl From<crate::PartialRole> for PartialRole {
             rank: value.rank,
             icon: value.icon.map(|f| f.into()),
             owner: value.owner,
+            self_assignable: value.self_assignable,
         }
     }
 }
@@ -1038,6 +1117,7 @@ impl From<PartialRole> for crate::PartialRole {
             rank: value.rank,
             icon: value.icon.map(|f| f.into()),
             owner: value.owner,
+            self_assignable: value.self_assignable,
         }
     }
 }

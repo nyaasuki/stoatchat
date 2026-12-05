@@ -119,6 +119,19 @@ pub trait AbstractServerMembers: Sync + Send {
         remove: Vec<FieldsMember>,
     ) -> Result<()>;
 
+    /// Atomically add and remove roles on a member, then return the stored member
+    ///
+    /// Unlike `update_member`, this never writes back a stale copy of the role list.
+    async fn edit_member_roles(
+        &self,
+        id: &MemberCompositeKey,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<Member>;
+
+    /// Take a role away from every member of a server
+    async fn remove_role_from_members(&self, server_id: &str, role_id: &str) -> Result<()>;
+
     /// Marks a user as no longer a member of a server, while retaining the database value.
     /// This is used to keep information such as timeouts in place, but will remove information such as join date and applied roles.
     async fn soft_delete_member(&self, id: &MemberCompositeKey) -> Result<()>;

@@ -534,7 +534,7 @@ pub async fn sync_user_voice_permissions(
                 ParticipantPermission {
                     can_subscribe: can_listen,
                     can_publish: can_speak,
-                    can_publish_data: can_speak,
+                    can_publish_data: false, // match the join token: clients never get to publish data
                     ..Default::default()
                 },
             )

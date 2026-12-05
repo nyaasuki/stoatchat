@@ -81,6 +81,10 @@ auto_derived_partial!(
 
         /// Approximate amount of members in the server
         pub approximate_member_count: usize,
+
+        /// Onboarding shown to new members
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub onboarding: Option<Onboarding>,
     },
     "PartialServer"
 );
@@ -114,7 +118,13 @@ auto_derived_partial!(
         pub icon: Option<File>,
         /// Id of the bot that owns this role, if it is a managed role
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-        pub owner: Option<String>
+        pub owner: Option<String>,
+        /// Whether members can give themselves this role
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub self_assignable: bool,
     },
     "PartialRole"
 );
@@ -127,6 +137,7 @@ auto_derived!(
         SystemMessages,
         Icon,
         Banner,
+        Onboarding,
     }
 
     /// Optional fields on server object
@@ -146,6 +157,97 @@ auto_derived!(
         pub title: String,
         /// Channels in this category
         pub channels: Vec<String>,
+    }
+
+    /// Onboarding configuration for new members
+    #[derive(Default)]
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct Onboarding {
+        /// Whether new members are shown the onboarding
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub enabled: bool,
+        /// Welcome text
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        #[cfg_attr(feature = "validator", validate(length(min = 0, max = 2000)))]
+        pub welcome: Option<String>,
+        /// Channel holding the server rules
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub rules_channel: Option<String>,
+        /// Questions whose answers hand out self-assignable roles
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        #[cfg_attr(feature = "validator", validate(length(max = 5)))]
+        #[cfg_attr(feature = "validator", validate)]
+        pub questions: Vec<OnboardingQuestion>,
+    }
+
+    /// Onboarding question
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct OnboardingQuestion {
+        /// Unique Id (within this server's onboarding)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        pub id: String,
+        /// Question title
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 100)))]
+        pub title: String,
+        /// Whether more than one option can be picked
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub multiple: bool,
+        /// Whether an answer is required
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub required: bool,
+        /// Available options
+        #[cfg_attr(feature = "serde", serde(default))]
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 10)))]
+        #[cfg_attr(feature = "validator", validate)]
+        pub options: Vec<OnboardingOption>,
+    }
+
+    /// Onboarding option
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct OnboardingOption {
+        /// Unique Id (within the question)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        pub id: String,
+        /// Option label
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 50)))]
+        pub label: String,
+        /// Emoji shown next to the label
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 64)))]
+        pub emoji: Option<String>,
+        /// Short description
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        #[cfg_attr(feature = "validator", validate(length(min = 0, max = 100)))]
+        pub description: Option<String>,
+        /// Self-assignable roles given when this option is picked
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        #[cfg_attr(feature = "validator", validate(length(max = 5)))]
+        pub roles: Vec<String>,
+    }
+
+    /// Roles to give yourself or take away from yourself
+    pub struct DataEditSelfRoles {
+        /// Self-assignable roles to add
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub add: Vec<String>,
+        /// Self-assignable roles to remove
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub remove: Vec<String>,
     }
 
     /// System message channel assignments
@@ -248,6 +350,9 @@ auto_derived!(
         pub categories: Option<Vec<Category>>,
         /// System message configuration
         pub system_messages: Option<SystemMessageChannels>,
+        /// Onboarding configuration
+        #[cfg_attr(feature = "validator", validate)]
+        pub onboarding: Option<Onboarding>,
 
         /// Bitfield of server flags
         #[cfg_attr(feature = "validator", serde(skip_serializing_if = "Option::is_none"))]
@@ -293,6 +398,10 @@ auto_derived!(
         /// Provide an Autumn attachment Id.
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
         pub icon: Option<String>,
+        /// Whether members can give themselves this role
+        ///
+        /// Only roles without management or moderation permissions can be self-assignable.
+        pub self_assignable: Option<bool>,
         /// Fields to remove from role object
         #[cfg_attr(feature = "serde", serde(default))]
         pub remove: Vec<FieldsRole>,

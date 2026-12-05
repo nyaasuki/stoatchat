@@ -164,7 +164,7 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
                 .iter()
                 .filter(|(id, _)| member_roles.contains(id))
                 .map(|(_, role)| {
-                    let v: Override = role.permissions.into();
+                    let v: Override = role.effective_override(role.permissions).into();
                     (role.rank, v)
                 })
                 .collect::<Vec<(i64, Override)>>();
@@ -270,7 +270,7 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
                             .filter(|(id, _)| member_roles.contains(id))
                             .filter_map(|(id, permission)| {
                                 server.roles.get(id).map(|role| {
-                                    let v: Override = (*permission).into();
+                                    let v: Override = role.effective_override(*permission).into();
                                     (role.rank, v)
                                 })
                             })

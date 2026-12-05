@@ -169,6 +169,38 @@ impl AbstractServerMembers for ReferenceDb {
         }
     }
 
+    /// Atomically add and remove roles on a member
+    async fn edit_member_roles(
+        &self,
+        id: &MemberCompositeKey,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<Member> {
+        let mut server_members = self.server_members.lock().await;
+        if let Some(member) = server_members.get_mut(id) {
+            member.roles.retain(|role| !remove.contains(role));
+            for role in add {
+                if !member.roles.contains(role) {
+                    member.roles.push(role.clone());
+                }
+            }
+            Ok(member.clone())
+        } else {
+            Err(create_error!(NotFound))
+        }
+    }
+
+    /// Take a role away from every member of a server
+    async fn remove_role_from_members(&self, server_id: &str, role_id: &str) -> Result<()> {
+        let mut server_members = self.server_members.lock().await;
+        for member in server_members.values_mut() {
+            if member.id.server == server_id {
+                member.roles.retain(|role| role != role_id);
+            }
+        }
+        Ok(())
+    }
+
     /// Soft delete a member
     async fn soft_delete_member(&self, id: &MemberCompositeKey) -> Result<()> {
         let mut server_members = self.server_members.lock().await;

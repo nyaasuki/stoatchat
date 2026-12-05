@@ -137,7 +137,7 @@ impl AbstractServers for MongoDb {
             .map_err(|_| create_database_error!("update_many", "server_members"))?;
 
         self.col::<Document>("channels")
-            .update_one(
+            .update_many(
                 doc! {
                     "server": server_id
                 },
@@ -148,7 +148,23 @@ impl AbstractServers for MongoDb {
                 },
             )
             .await
-            .map_err(|_| create_database_error!("update_one", "channels"))?;
+            .map_err(|_| create_database_error!("update_many", "channels"))?;
+
+        // Drop the role from onboarding options
+        self.col::<Document>("servers")
+            .update_one(
+                doc! {
+                    "_id": server_id,
+                    "onboarding.questions.options.roles": role_id
+                },
+                doc! {
+                    "$pull": {
+                        "onboarding.questions.$[].options.$[].roles": role_id
+                    }
+                },
+            )
+            .await
+            .map_err(|_| create_database_error!("update_one", "servers"))?;
 
         self.col::<Document>("servers")
             .update_one(
@@ -175,6 +191,7 @@ impl IntoDocumentPath for FieldsServer {
             FieldsServer::Description => "description",
             FieldsServer::Icon => "icon",
             FieldsServer::SystemMessages => "system_messages",
+            FieldsServer::Onboarding => "onboarding",
         })
     }
 }

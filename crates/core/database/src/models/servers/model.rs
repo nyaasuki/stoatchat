@@ -6,7 +6,7 @@ use redis_kiss::{
     AsyncCommands,
 };
 use revolt_models::v0::{self, DataCreateServerChannel};
-use revolt_permissions::{OverrideField, DEFAULT_PERMISSION_SERVER};
+use revolt_permissions::{mask_self_assignable_allow, OverrideField, DEFAULT_PERMISSION_SERVER};
 use revolt_result::Result;
 use ulid::Ulid;
 
@@ -66,6 +66,10 @@ auto_derived_partial!(
         /// Whether this server should be publicly discoverable
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub discoverable: bool,
+
+        /// Onboarding shown to new members (welcome text, rules, role questions)
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub onboarding: Option<Onboarding>,
     },
     "PartialServer"
 );
@@ -101,6 +105,12 @@ auto_derived_partial!(
         /// owning bot leaves the server.
         #[serde(skip_serializing_if = "Option::is_none")]
         pub owner: Option<String>,
+        /// Whether members can give themselves this role
+        ///
+        /// Such roles can only carry harmless permissions
+        /// and never count towards a member's ranking.
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub self_assignable: bool,
     },
     "PartialRole"
 );
@@ -132,6 +142,56 @@ auto_derived!(
         pub user_banned: Option<String>,
     }
 
+    /// Onboarding configuration for new members
+    pub struct Onboarding {
+        /// Whether new members are shown the onboarding
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub enabled: bool,
+        /// Welcome text
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub welcome: Option<String>,
+        /// Channel holding the server rules
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rules_channel: Option<String>,
+        /// Questions whose answers hand out self-assignable roles
+        #[serde(skip_serializing_if = "Vec::is_empty", default)]
+        pub questions: Vec<OnboardingQuestion>,
+    }
+
+    /// Onboarding question
+    pub struct OnboardingQuestion {
+        /// Unique Id (within this server's onboarding)
+        pub id: String,
+        /// Question title
+        pub title: String,
+        /// Whether more than one option can be picked
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub multiple: bool,
+        /// Whether an answer is required
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub required: bool,
+        /// Available options
+        #[serde(default)]
+        pub options: Vec<OnboardingOption>,
+    }
+
+    /// Onboarding option
+    pub struct OnboardingOption {
+        /// Unique Id (within the question)
+        pub id: String,
+        /// Option label
+        pub label: String,
+        /// Emoji shown next to the label
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub emoji: Option<String>,
+        /// Short description
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub description: Option<String>,
+        /// Self-assignable roles given when this option is picked
+        #[serde(skip_serializing_if = "Vec::is_empty", default)]
+        pub roles: Vec<String>,
+    }
+
     /// Optional fields on server object
     pub enum FieldsServer {
         Description,
@@ -139,6 +199,7 @@ auto_derived!(
         SystemMessages,
         Icon,
         Banner,
+        Onboarding,
     }
 
     /// Optional fields on server object
@@ -174,6 +235,7 @@ impl Server {
             icon: None,
             roles: HashMap::new(),
             system_messages: None,
+            onboarding: None,
         };
 
         let channels: Vec<Channel> = if create_default_channels {
@@ -244,6 +306,7 @@ impl Server {
             FieldsServer::SystemMessages => self.system_messages = None,
             FieldsServer::Icon => self.icon = None,
             FieldsServer::Banner => self.banner = None,
+            FieldsServer::Onboarding => self.onboarding = None,
         }
     }
 
@@ -266,6 +329,7 @@ impl Server {
                 nsfw,
                 analytics,
                 discoverable,
+                (FieldsServer::Onboarding) onboarding,
             )
         );
 
@@ -375,6 +439,20 @@ impl Server {
 }
 
 impl Role {
+    /// The permissions this role really grants with the given override.
+    /// A self-assignable role never grants more than the self-assignable whitelist,
+    /// even if its stored permissions were changed some other way.
+    pub fn effective_override(&self, field: OverrideField) -> OverrideField {
+        if self.self_assignable {
+            OverrideField {
+                a: mask_self_assignable_allow(field.a),
+                d: field.d,
+            }
+        } else {
+            field
+        }
+    }
+
     /// Into optional struct
     pub fn into_optional(self) -> PartialRole {
         PartialRole {
@@ -386,6 +464,7 @@ impl Role {
             rank: Some(self.rank),
             icon: self.icon,
             owner: self.owner,
+            self_assignable: Some(self.self_assignable),
         }
     }
 
@@ -421,6 +500,7 @@ impl Role {
             permissions: Default::default(),
             icon: None,
             owner,
+            self_assignable: false,
         };
 
         db.insert_role(&server.id, &role).await?;
@@ -491,6 +571,7 @@ impl Role {
                 hoist,
                 rank,
                 (FieldsRole::Icon) icon,
+                self_assignable,
             )
         );
 

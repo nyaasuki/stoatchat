@@ -5,7 +5,7 @@ use revolt_database::{
     AuditLogEntryAction, Database, FieldsServer, File, PartialServer, User, ValidatedTicket,
 };
 use revolt_models::v0;
-use revolt_permissions::{calculate_server_permissions, ChannelPermission};
+use revolt_permissions::{calculate_server_permissions, ChannelPermission, PermissionQuery};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use validator::Validate;
@@ -42,6 +42,7 @@ pub async fn edit(
         && data.icon.is_none()
         && data.banner.is_none()
         && data.system_messages.is_none()
+        && data.onboarding.is_none()
         && data.categories.is_none()
         // && data.nsfw.is_none()
         && data.flags.is_none()
@@ -50,12 +51,18 @@ pub async fn edit(
         && data.owner.is_none()
         && data.remove.is_empty()
     {
+        // Same rule as fetching the server, so an empty edit can't be used to peek at it
+        if !query.are_we_a_member().await {
+            return Err(create_error!(NotFound));
+        }
+
         return Ok(Json(server.into(db).await));
     } else if data.name.is_some()
         || data.description.is_some()
         || data.icon.is_some()
         || data.banner.is_some()
         || data.system_messages.is_some()
+        || data.onboarding.is_some()
         || data.analytics.is_some()
         || !data.remove.is_empty()
     {
@@ -92,6 +99,7 @@ pub async fn edit(
         banner,
         categories,
         system_messages,
+        onboarding,
         flags,
         // nsfw,
         discoverable,
@@ -105,6 +113,7 @@ pub async fn edit(
         description,
         categories: categories.map(|v| v.into_iter().map(Into::into).collect()),
         system_messages: system_messages.map(Into::into),
+        onboarding: onboarding.map(Into::into),
         flags,
         // nsfw,
         discoverable,
@@ -113,24 +122,48 @@ pub async fn edit(
         ..Default::default()
     };
 
-    // 1. Remove fields from object
-    if remove.contains(&v0::FieldsServer::Banner) {
-        if let Some(banner) = &server.banner {
-            db.mark_attachment_as_deleted(&banner.id).await?;
-        }
+    // 1. Validate changes
+    if partial.onboarding.is_some() && remove.contains(&v0::FieldsServer::Onboarding) {
+        return Err(create_error!(FailedValidation {
+            error: "onboarding can't be set and removed at once".to_string()
+        }));
     }
 
-    if remove.contains(&v0::FieldsServer::Icon) {
-        if let Some(icon) = &server.icon {
-            db.mark_attachment_as_deleted(&icon.id).await?;
-        }
-    }
-
-    // 2. Validate changes
     if let Some(system_messages) = &partial.system_messages {
         for id in system_messages.clone().into_channel_ids() {
             if !server.channels.contains(&id) {
                 return Err(create_error!(NotFound));
+            }
+        }
+    }
+
+    if let Some(onboarding) = &partial.onboarding {
+        if let Some(id) = &onboarding.rules_channel {
+            if !server.channels.contains(id) {
+                return Err(create_error!(NotFound));
+            }
+        }
+
+        // Ids must be unique, and every role handed out must be self-assignable
+        let mut question_ids = HashSet::new();
+        for question in &onboarding.questions {
+            if !question_ids.insert(&question.id) {
+                return Err(create_error!(InvalidOperation));
+            }
+
+            let mut option_ids = HashSet::new();
+            for option in &question.options {
+                if !option_ids.insert(&option.id) {
+                    return Err(create_error!(InvalidOperation));
+                }
+
+                for role_id in &option.roles {
+                    match server.roles.get(role_id) {
+                        Some(role) if role.self_assignable && !role.is_managed() => {}
+                        Some(_) => return Err(create_error!(RoleNotSelfAssignable)),
+                        None => return Err(create_error!(InvalidRole)),
+                    }
+                }
             }
         }
     }
@@ -149,6 +182,19 @@ pub async fn edit(
             category
                 .channels
                 .retain(|item| server.channels.contains(item));
+        }
+    }
+
+    // 2. Remove fields from object, only once we know the edit is valid
+    if remove.contains(&v0::FieldsServer::Banner) {
+        if let Some(banner) = &server.banner {
+            db.mark_attachment_as_deleted(&banner.id).await?;
+        }
+    }
+
+    if remove.contains(&v0::FieldsServer::Icon) {
+        if let Some(icon) = &server.icon {
+            db.mark_attachment_as_deleted(&icon.id).await?;
         }
     }
 

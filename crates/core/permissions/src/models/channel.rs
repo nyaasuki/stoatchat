@@ -166,3 +166,34 @@ pub static DEFAULT_WEBHOOK_PERMISSIONS: Lazy<u64> = Lazy::new(|| {
         + ChannelPermission::Masquerade
         + ChannelPermission::React
 });
+
+/// Permissions a self-assignable role may grant.
+///
+/// Anything else (management, moderation, mass mentions, audit logs, and any bit
+/// added in the future) stays off so members cannot hand themselves authority.
+pub static SELF_ASSIGNABLE_PERMISSIONS: Lazy<u64> = Lazy::new(|| {
+    ChannelPermission::ViewChannel
+        + ChannelPermission::ReadMessageHistory
+        + ChannelPermission::SendMessage
+        + ChannelPermission::InviteOthers
+        + ChannelPermission::SendEmbeds
+        + ChannelPermission::UploadFiles
+        + ChannelPermission::React
+        + ChannelPermission::Connect
+        + ChannelPermission::Speak
+        + ChannelPermission::Video
+        + ChannelPermission::Listen
+        + ChannelPermission::ChangeNickname
+        + ChannelPermission::ChangeAvatar
+        + ChannelPermission::UseExternalEmojis
+});
+
+/// Whether an allow bitfield only contains permissions a self-assignable role may grant
+pub fn is_self_assignable_allow(allow: i64) -> bool {
+    (allow as u64) & !*SELF_ASSIGNABLE_PERMISSIONS == 0
+}
+
+/// Drop anything a self-assignable role may not grant from an allow bitfield
+pub fn mask_self_assignable_allow(allow: i64) -> i64 {
+    ((allow as u64) & *SELF_ASSIGNABLE_PERMISSIONS) as i64
+}

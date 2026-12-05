@@ -266,6 +266,48 @@ impl AbstractServerMembers for MongoDb {
         .map(|_| ())
     }
 
+    /// Atomically add and remove roles on a member
+    async fn edit_member_roles(
+        &self,
+        id: &MemberCompositeKey,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<Member> {
+        let filter = doc! {
+            "_id.server": &id.server,
+            "_id.user": &id.user
+        };
+
+        // A field can't be in $pull and $addToSet at once, so do it in two steps
+        if !remove.is_empty() {
+            self.col::<Document>(COL)
+                .update_one(filter.clone(), doc! { "$pull": { "roles": { "$in": remove } } })
+                .await
+                .map_err(|_| create_database_error!("update_one", COL))?;
+        }
+
+        if !add.is_empty() {
+            self.col::<Document>(COL)
+                .update_one(filter, doc! { "$addToSet": { "roles": { "$each": add } } })
+                .await
+                .map_err(|_| create_database_error!("update_one", COL))?;
+        }
+
+        self.fetch_member(&id.server, &id.user).await
+    }
+
+    /// Take a role away from every member of a server
+    async fn remove_role_from_members(&self, server_id: &str, role_id: &str) -> Result<()> {
+        self.col::<Document>(COL)
+            .update_many(
+                doc! { "_id.server": server_id, "roles": role_id },
+                doc! { "$pull": { "roles": role_id } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", COL))
+    }
+
     /// Marks a member for deletion.
     /// This will remove the record if the user has no pending actions (eg. timeout),
     /// otherwise will slate the record for deletion by revolt_crond once the actions expire.
