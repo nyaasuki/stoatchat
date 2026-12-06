@@ -6,7 +6,7 @@ use revolt_database::{
     events::client::{EventV1, ReadyPayloadFields},
     util::permissions::DatabasePermissionQuery,
     voice::{get_channel_voice_state, UserVoiceChannel},
-    Channel, Database, Member, MemberCompositeKey, Presence, RelationshipStatus,
+    Channel, Database, Member, MemberCompositeKey, Presence, Relationship, RelationshipStatus,
 };
 use revolt_models::v0;
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
@@ -62,6 +62,62 @@ impl Cache {
     }
 
     /// Check whether we can subscribe to another user
+    /// Whether either side has blocked the other: neither sees the other's status
+    pub fn is_blocked_with(&self, user_id: &str) -> bool {
+        self.users
+            .get(&self.user_id)
+            .map(|me| {
+                matches!(
+                    me.relationship_with(user_id),
+                    RelationshipStatus::Blocked | RelationshipStatus::BlockedOther
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    /// Trim a `UserUpdate` about another user down to what this connection may see.
+    ///
+    /// Mirrors how user objects are projected for other users: nothing about
+    /// status for someone who blocked us, and an invisible user looks offline
+    /// with no presence or activity. Returns false if nothing is left to send.
+    pub fn filter_user_update(
+        &self,
+        user_id: &str,
+        data: &mut v0::PartialUser,
+        clear: &mut Vec<v0::FieldsUser>,
+    ) -> bool {
+        if user_id == self.user_id {
+            // Our own sessions get everything, including the `online` flag that
+            // comes with toggling invisible (it matches what Ready says).
+            return true;
+        }
+
+        if self.is_blocked_with(user_id) {
+            data.status = None;
+            data.online = None;
+            clear.retain(|field| {
+                !matches!(
+                    field,
+                    v0::FieldsUser::StatusText
+                        | v0::FieldsUser::StatusPresence
+                        | v0::FieldsUser::StatusActivity
+                )
+            });
+
+            return !clear.is_empty() || *data != v0::PartialUser::default();
+        }
+
+        if let Some(status) = &mut data.status {
+            if status.presence == Some(v0::Presence::Invisible) {
+                status.presence = None;
+                status.activity = None;
+                data.online = Some(false);
+            }
+        }
+
+        true
+    }
+
     pub fn can_subscribe_to_user(&self, user_id: &str) -> bool {
         if let Some(user) = self.users.get(&self.user_id) {
             match user.relationship_with(user_id) {
@@ -651,7 +707,12 @@ impl State {
                 }
             }
 
-            EventV1::UserUpdate { event_id, .. } => {
+            EventV1::UserUpdate {
+                id,
+                data,
+                clear,
+                event_id,
+            } => {
                 if let Some(id) = event_id {
                     if self.cache.seen_events.contains(id) {
                         return false;
@@ -661,14 +722,37 @@ impl State {
                 }
 
                 *event_id = None;
-            }
-            EventV1::UserRelationship { id, user, .. } => {
-                self.cache.users.insert(id.clone(), user.clone().into());
 
-                if self.cache.can_subscribe_to_user(id) {
-                    self.insert_subscription(id.clone()).await;
+                // nyaasuki fork: status updates now also reach everyone in the
+                // user's servers, so trim them to what this connection may see
+                // (the same rules as the user objects returned over HTTP).
+                if !self.cache.filter_user_update(id, data, clear) {
+                    return false;
+                }
+            }
+            EventV1::UserRelationship { id: _, user, .. } => {
+                // The event's `id` is our own user; `user` is the other party as
+                // seen by us. Keep our own relations up to date and cache the
+                // other user under their own id.
+                let other_id = user.id.clone();
+                if let Some(me) = self.cache.users.get_mut(&self.cache.user_id) {
+                    let status = relationship_from_v0(&user.relationship);
+                    let relations = me.relations.get_or_insert_with(Vec::new);
+                    relations.retain(|relation| relation.id != other_id);
+                    if status != RelationshipStatus::None {
+                        relations.push(Relationship {
+                            id: other_id.clone(),
+                            status,
+                        });
+                    }
+                }
+
+                self.cache.users.insert(other_id.clone(), user.clone().into());
+
+                if self.cache.can_subscribe_to_user(&other_id) {
+                    self.insert_subscription(other_id).await;
                 } else {
-                    self.remove_subscription(id).await;
+                    self.remove_subscription(&other_id).await;
                 }
             }
 
@@ -676,13 +760,20 @@ impl State {
                 // Since Message events are fanned out to many clients,
                 // we must reconstruct the relationship value at this end.
                 if let Some(user) = &mut message.user {
-                    user.relationship = self
+                    let relationship = self
                         .cache
                         .users
                         .get(&self.cache.user_id)
                         .expect("missing self?")
-                        .relationship_with(&message.author)
-                        .into();
+                        .relationship_with(&message.author);
+
+                    // No status between people who blocked each other (either way)
+                    if self.cache.is_blocked_with(&message.author) {
+                        user.online = false;
+                        user.status = None;
+                    }
+
+                    user.relationship = relationship.into();
                 }
             }
 
@@ -725,5 +816,119 @@ async fn voice_joins(channel: &Channel) -> Vec<EventV1> {
             })
             .collect(),
         _ => vec![],
+    }
+}
+
+/// Convert an API relationship status back into the database one
+fn relationship_from_v0(status: &v0::RelationshipStatus) -> RelationshipStatus {
+    match status {
+        v0::RelationshipStatus::None => RelationshipStatus::None,
+        v0::RelationshipStatus::User => RelationshipStatus::User,
+        v0::RelationshipStatus::Friend => RelationshipStatus::Friend,
+        v0::RelationshipStatus::Outgoing => RelationshipStatus::Outgoing,
+        v0::RelationshipStatus::Incoming => RelationshipStatus::Incoming,
+        v0::RelationshipStatus::Blocked => RelationshipStatus::Blocked,
+        v0::RelationshipStatus::BlockedOther => RelationshipStatus::BlockedOther,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revolt_database::User;
+
+    fn cache_with(relationship: RelationshipStatus) -> Cache {
+        let mut cache = Cache {
+            user_id: "me".to_string(),
+            ..Default::default()
+        };
+        cache.users.insert(
+            "me".to_string(),
+            User {
+                id: "me".to_string(),
+                relations: Some(vec![Relationship {
+                    id: "other".to_string(),
+                    status: relationship,
+                }]),
+                ..Default::default()
+            },
+        );
+        cache
+    }
+
+    fn playing() -> v0::PartialUser {
+        v0::PartialUser {
+            status: Some(v0::UserStatus {
+                text: Some("hi".to_string()),
+                activity: Some(v0::UserActivity {
+                    activity_type: v0::ActivityType::Playing,
+                    name: "Game".to_string(),
+                    application_id: None,
+                    icon_url: None,
+                    started_at: None,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn passes_status_to_plain_server_members() {
+        let cache = cache_with(RelationshipStatus::None);
+        let mut data = playing();
+        let mut clear = vec![];
+        assert!(cache.filter_user_update("other", &mut data, &mut clear));
+        assert_eq!(data, playing());
+    }
+
+    #[test]
+    fn drops_status_for_someone_who_blocked_us() {
+        let cache = cache_with(RelationshipStatus::BlockedOther);
+        let mut data = playing();
+        let mut clear = vec![v0::FieldsUser::StatusActivity];
+        assert!(!cache.filter_user_update("other", &mut data, &mut clear));
+
+        let mut data = v0::PartialUser {
+            display_name: Some("x".to_string()),
+            ..playing()
+        };
+        let mut clear = vec![];
+        assert!(cache.filter_user_update("other", &mut data, &mut clear));
+        assert!(data.status.is_none());
+        assert_eq!(data.display_name.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn drops_status_when_we_blocked_them_too() {
+        let cache = cache_with(RelationshipStatus::Blocked);
+        let mut data = playing();
+        assert!(!cache.filter_user_update("other", &mut data, &mut vec![]));
+    }
+
+    #[test]
+    fn invisible_looks_offline_to_others_and_self_keeps_it() {
+        let cache = cache_with(RelationshipStatus::None);
+        let invisible = || v0::PartialUser {
+            status: Some(v0::UserStatus {
+                presence: Some(v0::Presence::Invisible),
+                ..Default::default()
+            }),
+            online: Some(false),
+            ..Default::default()
+        };
+
+        let mut data = invisible();
+        assert!(cache.filter_user_update("other", &mut data, &mut vec![]));
+        assert_eq!(data.online, Some(false));
+        assert_eq!(data.status.as_ref().unwrap().presence, None);
+
+        let mut data = invisible();
+        assert!(cache.filter_user_update("me", &mut data, &mut vec![]));
+        assert_eq!(data.online, Some(false));
+        assert_eq!(
+            data.status.as_ref().unwrap().presence,
+            Some(v0::Presence::Invisible)
+        );
     }
 }

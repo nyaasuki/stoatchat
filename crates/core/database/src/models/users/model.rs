@@ -718,6 +718,8 @@ impl User {
         partial: PartialUser,
         remove: Vec<FieldsUser>,
     ) -> Result<()> {
+        let was_invisible = self.is_invisible();
+
         for field in &remove {
             self.remove_field(field);
         }
@@ -725,9 +727,6 @@ impl User {
         self.apply_options(partial.clone());
         db.update_user(&self.id, &partial, remove.clone()).await?;
 
-        // nyaasuki fork: status changes (custom status, game activity) also go to
-        // every server the user is in, like online/offline does. Otherwise people
-        // who only share a server never see the change until they reconnect.
         let status_changed = partial.status.is_some()
             || remove.iter().any(|field| {
                 matches!(
@@ -736,56 +735,65 @@ impl User {
                 )
             });
 
+        let mut data: v0::PartialUser = partial.into();
+        let mut topics = vec![self.id.clone()];
+
+        // nyaasuki fork: status changes (custom status, game activity) also go to
+        // every server the user is in, like online/offline does. Otherwise people
+        // who only share a server never see the change until they reconnect.
+        // Bonfire trims the event per connection (blocks, invisible), so every
+        // copy shares one event id and is applied once.
+        if status_changed {
+            let is_invisible = self.is_invisible();
+            let has_session = filter_online(&[self.id.clone()]).await.contains(&self.id);
+
+            // Same rule as user objects seen by others: no activity while offline
+            if !has_session {
+                if let Some(status) = data.status.as_mut() {
+                    status.activity = None;
+                }
+            }
+
+            // Toggling invisible flips whether others see this user online
+            if was_invisible != is_invisible {
+                data.online = Some(has_session && !is_invisible);
+            }
+
+            // Nothing changes for others while the user stays invisible
+            if !(was_invisible && is_invisible) {
+                match db.fetch_all_memberships(&self.id).await {
+                    Ok(memberships) => {
+                        topics.extend(memberships.into_iter().map(|member| member.id.server))
+                    }
+                    Err(error) => log::error!(
+                        "Failed to fetch servers of {} for a status update: {error:?}",
+                        self.id
+                    ),
+                }
+            }
+        }
+
         let event = EventV1::UserUpdate {
             id: self.id.clone(),
-            data: partial.into(),
+            data,
             clear: remove.into_iter().map(|v| v.into()).collect(),
             event_id: Some(Ulid::new().to_string()),
         };
 
-        if status_changed {
-            self.publish_status_to_servers(db, &event).await;
+        if topics.len() == 1 {
+            event.p(self.id.clone()).await;
+        } else {
+            event.p_broadcast(topics).await;
         }
-
-        event.p(self.id.clone()).await;
 
         Ok(())
     }
 
-    /// Forward a status update to the topics of all servers this user is in.
-    ///
-    /// Uses the same event id as the copy sent to the user's own topic, so a
-    /// connection subscribed to both only applies it once (bonfire dedupes).
-    /// While invisible, only an activity clear is sent: the presence itself must
-    /// not leak to server members.
-    async fn publish_status_to_servers(&self, db: &Database, event: &EventV1) {
-        let Ok(memberships) = db.fetch_all_memberships(&self.id).await else {
-            return;
-        };
-
-        if memberships.is_empty() {
-            return;
-        }
-
-        let invisible = self
-            .status
+    /// Whether the user has chosen to appear offline
+    fn is_invisible(&self) -> bool {
+        self.status
             .as_ref()
-            .is_some_and(|status| status.presence == Some(Presence::Invisible));
-
-        let event = if invisible {
-            EventV1::UserUpdate {
-                id: self.id.clone(),
-                data: Default::default(),
-                clear: vec![v0::FieldsUser::StatusActivity],
-                event_id: Some(Ulid::new().to_string()),
-            }
-        } else {
-            event.clone()
-        };
-
-        for member in memberships {
-            event.clone().p(member.id.server).await;
-        }
+            .is_some_and(|status| status.presence == Some(Presence::Invisible))
     }
 
     /// Remove a field from User object

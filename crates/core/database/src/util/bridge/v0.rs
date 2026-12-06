@@ -1243,7 +1243,13 @@ impl crate::User {
                     })
                     .unwrap_or_default();
 
-                let can_see_profile = relationship != RelationshipStatus::BlockedOther;
+                // nyaasuki fork: no online/status between users where either side
+                // blocked the other (mutual blocks are `Blocked` on both sides).
+                // Matches the per-connection filter in bonfire.
+                let can_see_profile = !matches!(
+                    relationship,
+                    RelationshipStatus::Blocked | RelationshipStatus::BlockedOther
+                );
                 (relationship, can_see_profile)
             }
         } else {
