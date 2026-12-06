@@ -121,6 +121,8 @@ pub async fn edit(
             }
         }
 
+        permissions.throw_if_lacking_channel_permission(ChannelPermission::TimeoutMembers)?;
+
         if let Some(until) = &data.timeout
             && **until > *Timestamp::now_utc() + MAX_TIMEOUT
         {
@@ -128,8 +130,6 @@ pub async fn edit(
                 error: "timeout can be at most 28 days".to_string()
             }));
         }
-
-        permissions.throw_if_lacking_channel_permission(ChannelPermission::TimeoutMembers)?;
     }
 
     if data.can_publish.is_some() || data.remove.contains(&v0::FieldsMember::CanPublish) {
@@ -365,11 +365,10 @@ pub async fn edit(
 /// Longest timeout a member can be given
 const MAX_TIMEOUT: Duration = Duration::days(28);
 
-/// A pending expiry resync: its id (so a finished task only clears its own entry),
-/// when it wakes up, and how to cancel it
+/// A pending expiry resync: its id (so a finished task only clears its own entry)
+/// and how to cancel it
 struct PendingResync {
     id: u64,
-    wakes_at: Timestamp,
     task: AbortHandle,
 }
 
@@ -380,19 +379,18 @@ static NEXT_RESYNC_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Make sure a resync runs once the member's timeout is over.
 ///
-/// The task re-reads the member when it wakes and keeps waiting while a (later) timeout is
-/// still set, so it only has to wake no later than the real deadline: an earlier pending
-/// task is kept, a later one is replaced. Lifting a timeout leaves the task alone; it wakes,
-/// finds no timeout and resyncs, which is harmless and avoids racing a concurrent new timeout.
+/// Every new timeout replaces the pending task. The task re-reads the member when it wakes
+/// and keeps waiting while a later timeout is still set (e.g. written by a concurrent edit).
+/// Lifting a timeout leaves the task alone; it wakes, finds no timeout and resyncs, which is
+/// harmless and avoids racing a concurrent new timeout.
 fn schedule_timeout_resync(db: &Database, server_id: &str, user_id: &str, until: Timestamp) {
     let key = (server_id.to_string(), user_id.to_string());
     let mut pending = TIMEOUT_RESYNCS.lock().unwrap_or_else(|e| e.into_inner());
 
-    if let Some(current) = pending.get(&key) {
-        if current.wakes_at <= until {
-            return;
-        }
-        current.task.abort();
+    // always start over from the newest timeout: an older task may already be asleep
+    // on another deadline or busy finishing up
+    if let Some(old) = pending.remove(&key) {
+        old.task.abort();
     }
 
     let id = NEXT_RESYNC_ID.fetch_add(1, Ordering::Relaxed);
@@ -421,7 +419,6 @@ fn schedule_timeout_resync(db: &Database, server_id: &str, user_id: &str, until:
         key,
         PendingResync {
             id,
-            wakes_at: until,
             task: task.abort_handle(),
         },
     );
