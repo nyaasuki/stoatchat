@@ -160,7 +160,8 @@ pub fn get_allowed_sources(
     let mut allowed_sources = Vec::new();
 
     if permissions.has(ChannelPermission::Speak as u64) {
-        allowed_sources.push("microphone")
+        // "unknown": the desktop client's background music track (an app's audio played into the call)
+        allowed_sources.extend(["microphone", "unknown"])
     };
 
     if permissions.has(ChannelPermission::Video as u64) && limits.video {
