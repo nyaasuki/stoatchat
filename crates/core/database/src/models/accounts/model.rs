@@ -15,6 +15,26 @@ use crate::{
 };
 use revolt_models::v0;
 
+/// Length of the numeric code sent in the sign-up email
+pub const VERIFY_CODE_LENGTH: usize = 6;
+/// How long a sign-up code stays valid
+pub const VERIFY_CODE_TTL_SECS: i64 = 15 * 60;
+/// Wrong guesses allowed before a sign-up code is void
+pub const VERIFY_CODE_MAX_ATTEMPTS: i32 = 5;
+/// Minimum time between two sign-up code emails
+pub const VERIFY_CODE_RESEND_SECS: i64 = 60;
+
+static DIGITS: [char; 10] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
+}
+
+/// Whether a pending verification token is a sign-up code rather than a link token
+pub fn is_verify_code(token: &str) -> bool {
+    token.len() == VERIFY_CODE_LENGTH && token.bytes().all(|b| b.is_ascii_digit())
+}
+
 auto_derived_partial!(
     /// Account model
     pub struct Account {
@@ -62,7 +82,16 @@ auto_derived!(
         /// Account is verified
         Verified,
         /// Pending email verification
-        Pending { token: String, expiry: Timestamp },
+        ///
+        /// New sign-ups get a 6-digit code (see [`VERIFY_CODE_LENGTH`]);
+        /// older 32-character link tokens are still accepted until they expire.
+        Pending {
+            token: String,
+            expiry: Timestamp,
+            /// Wrong guesses made against a 6-digit code
+            #[serde(default, skip_serializing_if = "is_zero")]
+            attempts: i32,
+        },
         /// Moving to a new email
         Moving {
             new_email: String,
@@ -368,33 +397,46 @@ impl Account {
         Ok(session)
     }
 
-    /// Send account verification email
+    /// Send account verification email (a 6-digit code)
+    ///
+    /// If a code was sent less than [`VERIFY_CODE_RESEND_SECS`] ago, nothing is sent
+    /// and the current code stays valid.
     pub async fn start_email_verification(&mut self, db: &Database) -> Result<()> {
         let config = config().await;
 
         if !config.api.smtp.host.is_empty() {
-            let templates = email_templates().await;
+            if let EmailVerification::Pending { token, expiry, .. } = &self.verification {
+                let cooldown_until = Timestamp::now_utc()
+                    .checked_add(Duration::seconds(
+                        VERIFY_CODE_TTL_SECS - VERIFY_CODE_RESEND_SECS,
+                    ))
+                    .unwrap();
 
-            let token = nanoid!(32);
-            let url = format!("{}{}", templates.verify.url, token);
+                if is_verify_code(token) && *expiry > cooldown_until {
+                    return Ok(());
+                }
+            }
+
+            let templates = email_templates().await;
+            let code = nanoid!(VERIFY_CODE_LENGTH, &DIGITS);
 
             send_email(
                 &config.api.smtp,
                 self.email.clone(),
-                &templates.verify,
+                &templates.verify_code,
                 json!({
                     "email": self.email.clone(),
-                    "url": url
+                    "code": code,
+                    "minutes": VERIFY_CODE_TTL_SECS / 60
                 }),
             )?;
 
             self.verification = EmailVerification::Pending {
-                token,
+                token: code,
                 expiry: Timestamp::now_utc()
-                    .checked_add(Duration::seconds(
-                        config.api.smtp.expiry.expire_verification,
-                    ))
+                    .checked_add(Duration::seconds(VERIFY_CODE_TTL_SECS))
                     .unwrap(),
+                attempts: 0,
             };
         } else {
             self.verification = EmailVerification::Verified;

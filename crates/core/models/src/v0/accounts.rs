@@ -60,6 +60,14 @@ auto_derived!(
         pub captcha: Option<String>,
     }
 
+    /// # Sign-up Code
+    pub struct DataVerifyCode {
+        /// Email the account was registered with
+        pub email: String,
+        /// 6-digit code from the verification email
+        pub code: String,
+    }
+
     /// # Reset Information
     pub struct DataSendPasswordReset {
         /// Email associated with the account

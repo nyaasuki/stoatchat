@@ -84,6 +84,7 @@ mod tests {
         account.verification = EmailVerification::Pending {
             token: "".into(),
             expiry: Timestamp::now_utc(),
+            attempts: 0,
         };
 
         account.save(&harness.db).await.unwrap();
@@ -104,11 +105,47 @@ mod tests {
 
         let (_, code) = harness.assert_email("resend_verification@smtp.test").await;
         let res = harness.client
-            .post(format!("/auth/account/verify/{code}"))
+            .post("/auth/account/verify_code")
+            .header(ContentType::JSON)
+            .body(json!({ "email": "resend_verification@smtp.test", "code": code }).to_string())
             .dispatch()
             .await;
 
         assert_eq!(res.status(), Status::Ok);
+    }
+
+    #[rocket::async_test]
+    async fn resend_cooldown_keeps_code() {
+        let harness = TestHarness::new().await;
+        let email = "resend_cooldown@smtp.test";
+
+        let res = harness.client
+            .post("/auth/account/create")
+            .header(ContentType::JSON)
+            .body(json!({ "email": email, "password": "valid password" }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::NoContent);
+        let (_, first) = harness.assert_email(email).await;
+
+        // Asking again within a minute sends nothing and keeps the first code
+        let res = harness.client
+            .post("/auth/account/reverify")
+            .header(ContentType::JSON)
+            .body(json!({ "email": email }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::NoContent);
+
+        let account = harness.db
+            .fetch_account_by_normalised_email(email)
+            .await
+            .unwrap()
+            .unwrap();
+        match account.verification {
+            EmailVerification::Pending { token, .. } => assert_eq!(token, first),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[rocket::async_test]

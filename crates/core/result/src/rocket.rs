@@ -114,6 +114,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::UnverifiedAccount => Status::Forbidden,
             ErrorType::EmailFailed => Status::InternalServerError,
             ErrorType::InvalidToken => Status::Unauthorized,
+            ErrorType::InvalidVerificationCode { .. } => Status::Unauthorized,
             ErrorType::MissingInvite => Status::BadRequest,
             ErrorType::InvalidInvite => Status::BadRequest,
             ErrorType::CompromisedPassword => Status::BadRequest,
