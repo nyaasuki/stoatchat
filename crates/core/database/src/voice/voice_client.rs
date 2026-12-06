@@ -13,7 +13,7 @@ use revolt_permissions::{ChannelPermission, PermissionValue};
 use revolt_result::{create_error, Result, ToRevoltError};
 use std::{collections::HashMap, time::Duration};
 
-use super::get_allowed_sources;
+use super::{get_allowed_sources, source_grant_names};
 
 #[derive(Debug)]
 pub struct RoomClient {
@@ -86,12 +86,11 @@ impl VoiceClient {
             .with_ttl(Duration::from_secs(10))
             .with_grants(VideoGrants {
                 room_join: true,
-                can_publish: true,
+                // LiveKit reads an empty source list as "any source", so publishing
+                // has to be switched off entirely when nothing is allowed
+                can_publish: !allowed_sources.is_empty(),
                 can_publish_data: false,
-                can_publish_sources: allowed_sources
-                    .into_iter()
-                    .map(ToString::to_string)
-                    .collect(),
+                can_publish_sources: source_grant_names(&allowed_sources),
                 can_subscribe: permissions.has_channel_permission(ChannelPermission::Listen),
                 room: channel.id().to_string(),
                 ..Default::default()

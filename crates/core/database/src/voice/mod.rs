@@ -7,7 +7,7 @@ use crate::{
     Database, Server,
 };
 use iso8601_timestamp::{Duration, Timestamp};
-use livekit_protocol::ParticipantPermission;
+use livekit_protocol::{ParticipantPermission, TrackSource};
 use redis_kiss::{
     get_connection as _get_connection,
     redis::{FromRedisValue, Pipeline, RedisError, RedisWrite, ToRedisArgs, Value},
@@ -153,21 +153,48 @@ pub async fn get_user_voice_channel_in_server(
     conn.get(&unique_key).await.to_internal_error()
 }
 
+/// Track sources a member may publish in a voice channel.
+///
+/// LiveKit treats an empty list as "every source", so callers must not grant
+/// `can_publish` when this returns nothing.
 pub fn get_allowed_sources(
     limits: &FeaturesLimits,
     permissions: PermissionValue,
-) -> Vec<&'static str> {
+) -> Vec<TrackSource> {
+    let can_speak = permissions.has(ChannelPermission::Speak as u64);
+    let can_video = permissions.has(ChannelPermission::Video as u64) && limits.video;
+
     let mut allowed_sources = Vec::new();
 
-    if permissions.has(ChannelPermission::Speak as u64) {
-        allowed_sources.push("microphone")
+    if can_speak {
+        allowed_sources.push(TrackSource::Microphone);
     };
 
-    if permissions.has(ChannelPermission::Video as u64) && limits.video {
-        allowed_sources.extend(["camera", "screen_share", "screen_share_audio"]);
+    if can_video {
+        allowed_sources.extend([
+            TrackSource::Camera,
+            TrackSource::ScreenShare,
+            TrackSource::ScreenShareAudio,
+        ]);
+    };
+
+    // "unknown" is the desktop client's background music track (an app's audio
+    // played into the call). LiveKit only checks the source, not the media kind,
+    // so an unknown-source track could also carry video: only allow it for
+    // members who may publish both audio and video.
+    if can_speak && can_video {
+        allowed_sources.push(TrackSource::Unknown);
     };
 
     allowed_sources
+}
+
+/// LiveKit token grant names for track sources ("microphone", "screen_share", ...).
+pub fn source_grant_names(sources: &[TrackSource]) -> Vec<String> {
+    sources
+        .iter()
+        .map(|source| source.as_str_name().to_lowercase())
+        .collect()
 }
 
 pub async fn create_voice_state(
@@ -526,6 +553,9 @@ pub async fn sync_user_voice_permissions(
 
         update_voice_state(&user_voice_channel, &user.id, &update_event).await?;
 
+        // keep the same source list as the join token; an empty list would mean "any source"
+        let allowed_sources = get_allowed_sources(&limits, permissions);
+
         voice_client
             .update_permissions(
                 node,
@@ -533,8 +563,9 @@ pub async fn sync_user_voice_permissions(
                 channel_id,
                 ParticipantPermission {
                     can_subscribe: can_listen,
-                    can_publish: can_speak,
+                    can_publish: !allowed_sources.is_empty(),
                     can_publish_data: false, // match the join token: clients never get to publish data
+                    can_publish_sources: allowed_sources.into_iter().map(|s| s as i32).collect(),
                     ..Default::default()
                 },
             )
