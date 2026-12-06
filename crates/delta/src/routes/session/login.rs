@@ -435,6 +435,7 @@ mod tests {
         account.verification = EmailVerification::Pending {
             token: "".to_string(),
             expiry: Timestamp::now_utc(),
+            attempts: 0,
         };
 
         account.save(&harness.db).await.unwrap();

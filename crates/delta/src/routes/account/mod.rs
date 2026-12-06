@@ -11,6 +11,7 @@ pub mod fetch_account;
 pub mod password_reset;
 pub mod resend_verification;
 pub mod send_password_reset;
+pub mod verify_code;
 pub mod verify_email;
 
 pub fn routes() -> (Vec<Route>, OpenApi) {
@@ -24,6 +25,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         change_password::change_password,
         change_email::change_email,
         verify_email::verify_email,
+        verify_code::verify_code,
         password_reset::password_reset,
         send_password_reset::send_password_reset
     ]

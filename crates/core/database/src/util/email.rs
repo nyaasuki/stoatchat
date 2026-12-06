@@ -52,8 +52,12 @@ pub struct Template {
 /// Email templates
 #[derive(Clone)]
 pub struct Templates {
-    /// Template for email verification
+    /// Template for email verification (link, used when moving to a new email)
     pub verify: Template,
+    /// Template for sign-up verification (6-digit code)
+    ///
+    /// Variables: `email`, `code`, `minutes`. The title is rendered too.
+    pub verify_code: Template,
     /// Template for password reset
     pub reset: Template,
     /// Template for password reset when the account already exists on creation
@@ -69,6 +73,12 @@ pub async fn email_templates() -> Templates {
 
     if std::env::var("TEST_DB").is_ok() {
         Templates {
+            verify_code: Template {
+                title: "verify_code".into(),
+                text: "[[{{code}}]]".into(),
+                url: "".into(),
+                html: None,
+            },
             verify: Template {
                 title: "verify".into(),
                 text: "[[{{url}}]]".into(),
@@ -102,6 +112,12 @@ pub async fn email_templates() -> Templates {
         }
     } else if config.production {
         Templates {
+            verify_code: Template {
+                title: "【Stoat】注册验证码 {{code}}".into(),
+                text: include_str!("../../templates/verify-code.txt").into(),
+                url: "".into(),
+                html: Some(include_str!("../../templates/verify-code.html").into()),
+            },
             verify: Template {
                 title: "Verify your Stoat account.".into(),
                 text: include_str!("../../templates/verify.txt").into(),
@@ -135,6 +151,12 @@ pub async fn email_templates() -> Templates {
         }
     } else {
         Templates {
+            verify_code: Template {
+                title: "【Stoat】注册验证码 {{code}}".into(),
+                text: include_str!("../../templates/verify-code.txt").into(),
+                url: "".into(),
+                html: Some(include_str!("../../templates/verify-code.html").into()),
+            },
             verify: Template {
                 title: "Verify your account.".into(),
                 text: include_str!("../../templates/verify.whitelabel.txt").into(),
@@ -214,7 +236,7 @@ pub fn send_email(
     let m = lettre::Message::builder()
         .from(smtp.from_address.parse().expect("valid `smtp_from`"))
         .to(address.parse().expect("valid `smtp_to`"))
-        .subject(template.title.clone());
+        .subject(render_template(&template.title, &variables).unwrap_or_else(|_| template.title.clone()));
 
     let m = if let Some(reply_to) = &smtp.reply_to {
         m.reply_to(reply_to.parse().expect("valid `smtp_reply_to`"))

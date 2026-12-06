@@ -64,6 +64,7 @@ impl serde::Serialize for Error {
             ErrorType::InvalidCredentials
                 | ErrorType::InvalidSession
                 | ErrorType::InvalidToken
+                | ErrorType::InvalidVerificationCode { .. }
                 | ErrorType::UnverifiedAccount
                 | ErrorType::LockedOut
                 | ErrorType::DisallowedMFAMethod => None,
@@ -243,6 +244,10 @@ pub enum ErrorType {
     UnverifiedAccount,
     EmailFailed,
     InvalidToken,
+    /// Wrong sign-up code; 0 means the code is void or expired and a new one must be sent
+    InvalidVerificationCode {
+        attempts_left: i32,
+    },
     MissingInvite,
     InvalidInvite,
 

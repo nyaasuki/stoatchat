@@ -111,6 +111,7 @@ impl IntoResponse for Error {
             ErrorType::UnverifiedAccount => StatusCode::FORBIDDEN,
             ErrorType::EmailFailed => StatusCode::INTERNAL_SERVER_ERROR,
             ErrorType::InvalidToken => StatusCode::UNAUTHORIZED,
+            ErrorType::InvalidVerificationCode { .. } => StatusCode::UNAUTHORIZED,
             ErrorType::MissingInvite => StatusCode::BAD_REQUEST,
             ErrorType::InvalidInvite => StatusCode::BAD_REQUEST,
             ErrorType::CompromisedPassword => StatusCode::BAD_REQUEST,

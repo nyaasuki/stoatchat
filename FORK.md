@@ -137,6 +137,16 @@
 - 语音：通话中权限变化重新同步时，`can_publish_data` 保持为 false（和加入时发的令牌一致）。上游原来会在同步时把它打开。
 - 成员是否已经看过引导由客户端自己记（桌面端存在同步设置里），服务器不记录。
 
+## 注册邮件改用验证码
+
+注册（和注册后重发）发的不再是链接，而是 6 位数字验证码，邮件全中文、桌面端粉色样式（`templates/verify-code.html` / `.txt`，标题「【Stoat】注册验证码 123456」）。修改邮箱还是发链接。
+
+- **验证**：`POST /auth/account/verify_code`，body `{ "email": "…", "code": "123456" }`（code 里的空格、横线会被忽略）。成功返回和 `/verify/<token>` 一样的 `{ "ticket": … }`，可以直接拿去 `/auth/session/login` 登录。
+- **有效期** 15 分钟，只能用一次；输错一次返回 401 `{ "type": "InvalidVerificationCode", "attempts_left": N }`，连续输错 5 次作废。过期、作废、邮箱不存在、已经验证过都返回 `attempts_left: 0`，客户端提示重发。
+- **重发**：`/auth/account/reverify`（以及用同一邮箱再注册一次）60 秒内不会再发，原来的验证码继续有效；接口照常返回 204，免得暴露邮箱是否存在。
+- 6 位数字验证码不能走旧的 `/verify/<token>`（否则随便猜 6 位数字就可能命中任意账号）；上线前发出去的 32 位链接在过期前仍然可以用。
+- 数据库：`verification` 的 `Pending` 多了可选的 `attempts`（为 0 时不写），老数据不用迁移。
+
 ## 3. 镜像构建
 
 `.github/workflows/fork-images.yml` 在推送到 `custom`、打 `fork-v*` tag 或手动触发时，用 GitHub 自带机器构建 amd64 镜像：

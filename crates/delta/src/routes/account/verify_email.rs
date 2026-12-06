@@ -1,8 +1,8 @@
 //! Verify an account
 //! POST /verify/<code>
 use rocket::{serde::json::Json, State};
-use revolt_database::{Database, EmailVerification, MFATicket, util::email::normalise_email};
-use revolt_result::Result;
+use revolt_database::{is_verify_code, Database, EmailVerification, MFATicket, util::email::normalise_email};
+use revolt_result::{create_error, Result};
 use revolt_models::v0;
 
 /// # Verify Email
@@ -14,6 +14,12 @@ pub async fn verify_email(
     db: &State<Database>,
     code: String,
 ) -> Result<Json<v0::ResponseVerify>> {
+    // Sign-up codes are only accepted together with the email (see `verify_code`),
+    // otherwise a 6-digit guess could match any account.
+    if is_verify_code(&code) {
+        return Err(create_error!(InvalidToken));
+    }
+
     // Find the account
     let mut account = db
         .fetch_account_with_email_verification(&code)
@@ -56,6 +62,7 @@ mod tests {
         account.verification = EmailVerification::Pending {
             token: "token".into(),
             expiry: Timestamp::now_utc() + Duration::seconds(100),
+            attempts: 0,
         };
 
         account.save(&harness.db).await.unwrap();

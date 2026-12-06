@@ -342,7 +342,9 @@ mod tests {
         let (_, code) = harness.assert_email("success_smtp_sent@smtp.test").await;
         let res = harness
             .client
-            .post(format!("/auth/account/verify/{code}"))
+            .post("/auth/account/verify_code")
+            .header(ContentType::JSON)
+            .body(json!({ "email": "success_smtp_sent@smtp.test", "code": code }).to_string())
             .dispatch()
             .await;
 
