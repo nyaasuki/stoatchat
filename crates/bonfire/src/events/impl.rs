@@ -384,7 +384,9 @@ impl State {
                             .insert(channel.id().to_string(), channel.clone());
 
                         self.insert_subscription(channel.id().to_string()).await;
+                        let joins = voice_joins(&channel).await;
                         bulk_events.push(EventV1::ChannelCreate(channel.into()));
+                        bulk_events.extend(joins);
                     }
                 }
             }
@@ -492,7 +494,15 @@ impl State {
                     if could_view != can_view {
                         if can_view {
                             queue_add = Some(id.clone());
-                            *event = EventV1::ChannelCreate(channel.clone().into());
+                            let joins = voice_joins(channel).await;
+                            let create = EventV1::ChannelCreate(channel.clone().into());
+                            *event = if joins.is_empty() {
+                                create
+                            } else {
+                                EventV1::Bulk {
+                                    v: std::iter::once(create).chain(joins).collect(),
+                                }
+                            };
                         } else {
                             queue_remove = Some(id.clone());
                             *event = EventV1::ChannelDelete { id: id.clone() };
@@ -694,5 +704,26 @@ impl State {
         }
 
         true
+    }
+}
+
+/// People already in a voice channel that has just become visible (for example after a
+/// role change). A bare ChannelCreate carries no voice state, so without these the client
+/// would only see people who join after this point, never the ones already there.
+async fn voice_joins(channel: &Channel) -> Vec<EventV1> {
+    if !matches!(channel, Channel::TextChannel { voice: Some(_), .. }) {
+        return vec![];
+    }
+
+    match get_channel_voice_state(&UserVoiceChannel::from_channel(channel)).await {
+        Ok(Some(state)) => state
+            .participants
+            .into_iter()
+            .map(|participant| EventV1::VoiceChannelJoin {
+                id: channel.id().to_string(),
+                state: participant,
+            })
+            .collect(),
+        _ => vec![],
     }
 }
