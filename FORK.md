@@ -33,7 +33,7 @@
 
 - **设置**：`PATCH /users/@me`，body 为 `{ "status": { "activity": { … } } }`。只改 activity 时不会动自定义状态文字，反之亦然。
 - **清除**：`PATCH /users/@me`，body 为 `{ "remove": ["StatusActivity"] }`。
-- **推送**：通过现有的 `UserUpdate` 事件下发（`data.status` 是完整的新 status，清除时 `clear` 里带 `StatusActivity`），能看到对方自定义状态的人就能看到。
+- **推送**：通过现有的 `UserUpdate` 事件下发（`data.status` 是完整的新 status，清除时 `clear` 里带 `StatusActivity`），能看到对方自定义状态的人就能看到。status 有变化（自定义状态文字、在线状态、activity）时，这个事件除了发到用户自己的话题，还会用同一个 `event_id` 发到他所在的每个服务器话题，所以只是同服的人也能实时收到；隐身时发往服务器的只有一个清除 `StatusActivity`。
 - **隐私与清理**：
   - 状态为隐身（`Invisible`）时服务器不会保存 activity。
   - 对其他人，只有对方在线时才返回 activity；离线时自动隐藏。
