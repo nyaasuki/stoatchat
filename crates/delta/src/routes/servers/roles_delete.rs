@@ -56,7 +56,9 @@ pub async fn delete(
     for channel_id in &server.channels {
         let channel = Reference::from_unchecked(channel_id).as_channel(db).await?;
 
-        sync_voice_permissions(db, voice_client, &channel, Some(&server), Some(&role_id)).await?;
+        // the role is already gone from every member, so a role filter would match
+        // nobody: re-check everyone in the call
+        sync_voice_permissions(db, voice_client, &channel, Some(&server), None).await?;
     }
 
     Ok(EmptyResponse)
