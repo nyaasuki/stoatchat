@@ -115,7 +115,8 @@ pub async fn edit(
 
         // A role that stops being self-assignable may be given authority later,
         // so take it back from everyone now. Moderators can hand it out again on purpose.
-        if was_self_assignable && self_assignable == Some(false) {
+        let revoked_self_assign = was_self_assignable && self_assignable == Some(false);
+        if revoked_self_assign {
             let holders = db
                 .fetch_all_members_with_roles(&server.id, &[role_id.clone()])
                 .await?;
@@ -134,11 +135,30 @@ pub async fn edit(
         .insert(db, server.id.clone(), reason, user.id, None)
         .await;
 
-        for channel_id in &server.channels {
-            let channel = Reference::from_unchecked(channel_id).as_channel(db).await?;
+        // the role was taken out of `server.roles` above; put the edited one back so
+        // permissions are worked out with it
+        server.roles.insert(role_id.clone(), role.clone());
 
-            sync_voice_permissions(db, voice_client, &channel, Some(&server), Some(&role_id))
-                .await?;
+        // a role that stopped being self-assignable was just taken from its holders,
+        // so filtering by it would match nobody: re-check everyone in the calls
+        let role_filter = if revoked_self_assign {
+            None
+        } else {
+            Some(role_id.as_str())
+        };
+
+        // the edit is saved: a voice sync failure must not fail the request
+        for channel_id in &server.channels {
+            let synced = async {
+                let channel = Reference::from_unchecked(channel_id).as_channel(db).await?;
+                sync_voice_permissions(db, voice_client, &channel, Some(&server), role_filter).await
+            }
+            .await;
+
+            if let Err(error) = synced {
+                log::warn!("voice permission sync for channel {channel_id} failed: {error:?}");
+                revolt_config::capture_error(&error);
+            }
         }
 
         Ok(Json(role.into()))
