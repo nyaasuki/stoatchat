@@ -53,12 +53,20 @@ pub async fn delete(
     .insert(db, server.id.clone(), reason, user.id, None)
     .await;
 
+    // the role is already gone from every member, so a role filter would match
+    // nobody: re-check everyone in the calls. The delete is saved, so a sync
+    // failure only gets logged and the other channels still get synced.
     for channel_id in &server.channels {
-        let channel = Reference::from_unchecked(channel_id).as_channel(db).await?;
+        let synced = async {
+            let channel = Reference::from_unchecked(channel_id).as_channel(db).await?;
+            sync_voice_permissions(db, voice_client, &channel, Some(&server), None).await
+        }
+        .await;
 
-        // the role is already gone from every member, so a role filter would match
-        // nobody: re-check everyone in the call
-        sync_voice_permissions(db, voice_client, &channel, Some(&server), None).await?;
+        if let Err(error) = synced {
+            log::warn!("voice permission sync for channel {channel_id} failed: {error:?}");
+            revolt_config::capture_error(&error);
+        }
     }
 
     Ok(EmptyResponse)

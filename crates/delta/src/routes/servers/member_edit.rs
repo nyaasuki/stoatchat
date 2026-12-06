@@ -1,9 +1,15 @@
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
+
+use once_cell::sync::Lazy;
+use tokio::task::AbortHandle;
 
 use revolt_database::{
-    AuditLogEntryAction, Database, FieldsMember, File, PartialMember, User,
+    AuditLogEntryAction, Database, FieldsMember, File, PartialMember, Server, User,
     events::client::EventV1,
-    iso8601_timestamp::Timestamp,
+    iso8601_timestamp::{Duration, Timestamp},
     util::{
         permissions::{DatabasePermissionQuery, perms},
         reference::Reference,
@@ -110,6 +116,14 @@ pub async fn edit(
             if target_permissions.has_channel_permission(ChannelPermission::TimeoutMembers) {
                 return Err(create_error!(IsElevated));
             }
+        }
+
+        if let Some(until) = &data.timeout
+            && **until > *Timestamp::now_utc() + MAX_TIMEOUT
+        {
+            return Err(create_error!(FailedValidation {
+                error: "timeout can be at most 28 days".to_string()
+            }));
         }
 
         permissions.throw_if_lacking_channel_permission(ChannelPermission::TimeoutMembers)?;
@@ -314,44 +328,21 @@ pub async fn edit(
             .p(target_user.id.clone())
             .await;
         };
-    } else if (can_publish.is_some()
+    } else if can_publish.is_some()
         || can_receive.is_some()
         || remove.contains(FieldsMember::CanPublish)
         || remove.contains(FieldsMember::CanReceive)
-        || roles_or_timeout_changed)
-        && let Some(channel) = get_user_voice_channel_in_server(&target_user.id, &server.id).await?
+        || roles_or_timeout_changed
     {
-        let node = get_channel_node(&channel).await?.unwrap();
-        let channel = Reference::from_unchecked(&channel).as_channel(db).await?;
+        // nothing fires when a timeout runs out: sync again then, or a member still in
+        // the call would stay muted until they rejoin (lost if the API restarts first)
+        schedule_timeout_resync(db, &server.id, &target_user.id, timeout_until);
 
-        sync_user_voice_permissions(
-            db,
-            voice_client,
-            &node,
-            &target_user,
-            &channel,
-            Some(&server),
-            None,
-        )
-        .await?;
-    };
-
-    // nothing fires when a timeout runs out: sync again then, or a member still in
-    // the call would stay muted until they rejoin (lost if the API restarts first)
-    if let Some(until) = timeout_until {
-        let db = (*db).clone();
-        let server_id = server.id.clone();
-        let user_id = target_user.id.clone();
-
-        tokio::spawn(async move {
-            let wait =
-                std::time::Duration::try_from(*until - *Timestamp::now_utc()).unwrap_or_default();
-            tokio::time::sleep(wait + std::time::Duration::from_secs(1)).await;
-
-            if let Err(error) = resync_after_timeout(&db, &server_id, &user_id).await {
-                revolt_config::capture_error(&error);
-            }
-        });
+        // the member is already saved: a LiveKit hiccup must not turn this into an error
+        if let Err(error) = resync_member(db, voice_client, &server, &target_user).await {
+            log::warn!("voice permission sync for {} failed: {error:?}", target_user.id);
+            revolt_config::capture_error(&error);
+        }
     };
 
     if remove.contains(&FieldsMember::VoiceChannel)
@@ -365,11 +356,75 @@ pub async fn edit(
     Ok(Json(member.into()))
 }
 
-/// Re-apply voice permissions once a timeout has run out, if the member is still in a call
-async fn resync_after_timeout(db: &Database, server_id: &str, user_id: &str) -> Result<()> {
-    let Some(channel) = get_user_voice_channel_in_server(user_id, server_id).await? else {
+/// Longest timeout a member can be given
+const MAX_TIMEOUT: Duration = Duration::days(28);
+
+/// One pending expiry resync per member: a new timeout (or lifting it) replaces the old one
+static TIMEOUT_RESYNCS: Lazy<Mutex<HashMap<(String, String), AbortHandle>>> =
+    Lazy::new(Default::default);
+
+fn schedule_timeout_resync(
+    db: &Database,
+    server_id: &str,
+    user_id: &str,
+    until: Option<Timestamp>,
+) {
+    let key = (server_id.to_string(), user_id.to_string());
+    let mut pending = TIMEOUT_RESYNCS.lock().unwrap_or_else(|e| e.into_inner());
+
+    if let Some(old) = pending.remove(&key) {
+        old.abort();
+    }
+
+    let Some(until) = until else {
+        return;
+    };
+
+    let db = db.clone();
+    let task_key = key.clone();
+    let handle = tokio::spawn(async move {
+        let wait = std::time::Duration::try_from(*until - *Timestamp::now_utc()).unwrap_or_default();
+        tokio::time::sleep(wait + std::time::Duration::from_secs(1)).await;
+
+        TIMEOUT_RESYNCS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&task_key);
+
+        if let Err(error) = resync_after_timeout(&db, &task_key.0, &task_key.1).await {
+            log::warn!("voice permission sync after timeout for {} failed: {error:?}", task_key.1);
+            revolt_config::capture_error(&error);
+        }
+    });
+
+    pending.insert(key, handle.abort_handle());
+}
+
+/// Re-apply a member's voice permissions if they are in a call in this server
+async fn resync_member(
+    db: &Database,
+    voice_client: &VoiceClient,
+    server: &Server,
+    user: &User,
+) -> Result<()> {
+    let Some(channel) = get_user_voice_channel_in_server(&user.id, &server.id).await? else {
         return Ok(());
     };
+
+    let Some(node) = get_channel_node(&channel).await? else {
+        return Ok(());
+    };
+
+    let channel = Reference::from_unchecked(&channel).as_channel(db).await?;
+
+    sync_user_voice_permissions(db, voice_client, &node, user, &channel, Some(server), None).await
+}
+
+/// Re-apply voice permissions once a timeout has run out, if the member is still in a call
+async fn resync_after_timeout(db: &Database, server_id: &str, user_id: &str) -> Result<()> {
+    if get_user_voice_channel_in_server(user_id, server_id).await?.is_none() {
+        return Ok(());
+    }
 
     // the timeout may have been changed again since: only act once it is really over
     let member = Reference::from_unchecked(user_id).as_member(db, server_id).await?;
@@ -377,15 +432,9 @@ async fn resync_after_timeout(db: &Database, server_id: &str, user_id: &str) -> 
         return Ok(());
     }
 
-    let Some(node) = get_channel_node(&channel).await? else {
-        return Ok(());
-    };
-
     let server = Reference::from_unchecked(server_id).as_server(db).await?;
-    let channel = Reference::from_unchecked(&channel).as_channel(db).await?;
     let user = Reference::from_unchecked(user_id).as_user(db).await?;
     let voice_client = VoiceClient::from_revolt_config().await;
 
-    sync_user_voice_permissions(db, &voice_client, &node, &user, &channel, Some(&server), None)
-        .await
+    resync_member(db, &voice_client, &server, &user).await
 }
