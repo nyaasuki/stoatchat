@@ -62,6 +62,19 @@ impl Cache {
     }
 
     /// Check whether we can subscribe to another user
+    /// Whether either side has blocked the other: neither sees the other's status
+    pub fn is_blocked_with(&self, user_id: &str) -> bool {
+        self.users
+            .get(&self.user_id)
+            .map(|me| {
+                matches!(
+                    me.relationship_with(user_id),
+                    RelationshipStatus::Blocked | RelationshipStatus::BlockedOther
+                )
+            })
+            .unwrap_or_default()
+    }
+
     /// Trim a `UserUpdate` about another user down to what this connection may see.
     ///
     /// Mirrors how user objects are projected for other users: nothing about
@@ -74,22 +87,12 @@ impl Cache {
         clear: &mut Vec<v0::FieldsUser>,
     ) -> bool {
         if user_id == self.user_id {
-            // `online` is only attached for other people's benefit when the
-            // user toggles invisible; our own client tracks that itself.
-            if data.status.is_some() {
-                data.online = None;
-            }
-
+            // Our own sessions get everything, including the `online` flag that
+            // comes with toggling invisible (it matches what Ready says).
             return true;
         }
 
-        let blocked_us = self
-            .users
-            .get(&self.user_id)
-            .map(|me| me.relationship_with(user_id) == RelationshipStatus::BlockedOther)
-            .unwrap_or_default();
-
-        if blocked_us {
+        if self.is_blocked_with(user_id) {
             data.status = None;
             data.online = None;
             clear.retain(|field| {
@@ -764,8 +767,8 @@ impl State {
                         .expect("missing self?")
                         .relationship_with(&message.author);
 
-                    // Someone who blocked us doesn't share their status with us
-                    if relationship == RelationshipStatus::BlockedOther {
+                    // No status between people who blocked each other (either way)
+                    if self.cache.is_blocked_with(&message.author) {
                         user.online = false;
                         user.status = None;
                     }
@@ -897,7 +900,14 @@ mod tests {
     }
 
     #[test]
-    fn invisible_looks_offline_to_others_but_not_to_self() {
+    fn drops_status_when_we_blocked_them_too() {
+        let cache = cache_with(RelationshipStatus::Blocked);
+        let mut data = playing();
+        assert!(!cache.filter_user_update("other", &mut data, &mut vec![]));
+    }
+
+    #[test]
+    fn invisible_looks_offline_to_others_and_self_keeps_it() {
         let cache = cache_with(RelationshipStatus::None);
         let invisible = || v0::PartialUser {
             status: Some(v0::UserStatus {
@@ -915,7 +925,7 @@ mod tests {
 
         let mut data = invisible();
         assert!(cache.filter_user_update("me", &mut data, &mut vec![]));
-        assert_eq!(data.online, None);
+        assert_eq!(data.online, Some(false));
         assert_eq!(
             data.status.as_ref().unwrap().presence,
             Some(v0::Presence::Invisible)

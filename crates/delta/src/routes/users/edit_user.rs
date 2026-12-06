@@ -47,6 +47,11 @@ pub async fn edit(
         user = target_user;
     }
 
+    // `User::update` compares the status before and after the change (to tell
+    // others when the user goes invisible or comes back), so keep the original
+    // to hand back before calling it; the steps below edit `user` in place.
+    let original_status = user.status.clone();
+
     // Exit out early if nothing is changed
     if data.display_name.is_none()
         && data.pronouns.is_none()
@@ -136,6 +141,7 @@ pub async fn edit(
         partial.profile = Some(new_profile);
     }
 
+    user.status = original_status;
     user.update(
         db,
         partial,
