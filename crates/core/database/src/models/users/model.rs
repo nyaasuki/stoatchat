@@ -1,7 +1,7 @@
 use std::{collections::HashSet, str::FromStr, time::Duration};
 
 use crate::{
-    AMQP, Database, File, RatelimitEvent,
+    AMQP, Channel, Database, File, RatelimitEvent,
     events::client::EventV1,
     util::email::{email_templates, send_email},
 };
@@ -328,6 +328,25 @@ impl User {
                 .fetch_mutual_channel_ids(&self.id, user_b)
                 .await?
                 .is_empty())
+    }
+
+    /// Custom (nyaasuki): check whether these users share a server or a group
+    /// (an existing DM channel between them does not count)
+    pub async fn has_mutual_server_or_group(&self, db: &Database, user_b: &str) -> Result<bool> {
+        if !db.fetch_mutual_server_ids(&self.id, user_b).await?.is_empty() {
+            return Ok(true);
+        }
+
+        let channel_ids = db.fetch_mutual_channel_ids(&self.id, user_b).await?;
+        if channel_ids.is_empty() {
+            return Ok(false);
+        }
+
+        Ok(db
+            .fetch_channels(&channel_ids)
+            .await?
+            .iter()
+            .any(|channel| matches!(channel, Channel::Group { .. })))
     }
 
     /// Check if this user can acquire another server

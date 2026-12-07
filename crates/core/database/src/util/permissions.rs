@@ -22,6 +22,7 @@ pub struct DatabasePermissionQuery<'a> {
     // flag_known_relationship: Option<&'a RelationshipStatus>,
     cached_user_permission: Option<PermissionValue>,
     cached_mutual_connection: Option<bool>,
+    cached_mutual_server_or_group: Option<bool>,
     cached_permission: Option<u64>,
 }
 
@@ -104,6 +105,25 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
                 .unwrap_or_default();
 
             self.cached_mutual_connection = Some(value);
+            value
+        } else {
+            false
+        }
+    }
+
+    /// Custom (nyaasuki): do we share a server or group with the selected user?
+    /// An existing DM channel does not count.
+    async fn have_mutual_server_or_group(&mut self) -> bool {
+        if let Some(value) = self.cached_mutual_server_or_group {
+            value
+        } else if let Some(user) = &self.user {
+            let value = self
+                .perspective
+                .has_mutual_server_or_group(self.database, &user.id)
+                .await
+                .unwrap_or_default();
+
+            self.cached_mutual_server_or_group = Some(value);
             value
         } else {
             false
@@ -387,6 +407,7 @@ impl<'a> DatabasePermissionQuery<'a> {
             member: None,
 
             cached_mutual_connection: None,
+            cached_mutual_server_or_group: None,
             cached_user_permission: None,
             cached_permission: None,
         }
