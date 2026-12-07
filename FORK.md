@@ -155,7 +155,7 @@
 - `POST /channels/{id}/ephemeral`：仅机器人。给某一个人看的消息（「仅你可见」），不入库，只推 `EphemeralMessage` 事件到那个人的私有话题。带 `interaction` 时自动发给调用者并带上命令名。
 - 新错误：`UnknownCommand`（404）、`BotOffline`（503）、`UnknownInteraction`（404）。
 - 官方网页端不认识这两个新事件，会忽略；在网页端敲 `/…` 仍当普通消息发出。
-- 完整说明见 `developers/`（线上 https://chat2.nyaasuki.com/developers/ ，给 agent 的纯文本 `/developers/bots.md`）。改接口时一起改这两份文档。
+- 完整说明见 `developers/`（线上 https://chat2.nyaasuki.com/developers/ ，给 agent 的纯文本 `/developers/llm.md`）。改接口时一起改这两份文档。
 
 ## 3. 镜像构建
 

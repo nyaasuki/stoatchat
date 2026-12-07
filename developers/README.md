@@ -5,7 +5,7 @@
 | 文件 | 线上地址 | 给谁看 |
 | --- | --- | --- |
 | `index.html` | `/developers/` | 人：中文教程，自带样式，没有外部依赖 |
-| `bots.md` | `/developers/bots.md` | agent：纯文本，字段、路由、错误码精确写全 |
+| `llm.md` | `/developers/llm.md` | agent：纯文本，字段、路由、错误码精确写全 |
 | `llms.txt` | `/llms.txt`（站点根目录） | agent：入口，指向上面两份 |
 
 改服务端接口时同一个 PR 里一起改这两份文档（`[custom]` / 「本站」标记的是我们自己加的功能）。

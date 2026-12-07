@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>写一个机器人 · Stoat 开发者文档</title>
 <meta name="description" content="在 chat2.nyaasuki.com 上写 Stoat 机器人：创建、连接、收发消息、斜杠命令、仅你可见的回复。">
-<link rel="alternate" type="text/markdown" href="bots.md" title="给 AI 看的纯文本版">
+<link rel="alternate" type="text/markdown" href="llm.md" title="给 AI 看的纯文本版">
 <style>
 :root {
   color-scheme: light;
@@ -101,7 +101,7 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line);
     <li><a href="#errors">出错了怎么办</a></li>
     <li><a href="#limits">限流和安全</a></li>
   </ol>
-  <a class="ai" href="bots.md">给 AI / agent 看的纯文本版：<br><code>/developers/bots.md</code></a>
+  <a class="ai" href="llm.md">给 AI / agent 看的纯文本版：<br><code>/developers/llm.md</code></a>
 </nav>
 
 <main>
@@ -200,7 +200,7 @@ Content-Type: application/json
   <tr><td><code>options</code></td><td>参数，最多 10 个，<b>必填的要排在前面</b>。</td></tr>
   <tr><td><code>options[].type</code></td><td><code>string</code> 文字、<code>integer</code> 整数、<code>boolean</code> 是/否、<code>user</code> 某个成员、<code>channel</code> 某个频道、<code>role</code> 某个身份组。</td></tr>
   <tr><td><code>options[].choices</code></td><td>可选。给出固定选项让用户点选，最多 25 个，只有文字和整数参数能用，例如 <code>[{"name":"半小时","value":30}]</code>。</td></tr>
-  <tr><td><code>permissions</code></td><td>可选。用户在这个频道必须有的权限（数字，见 <a href="bots.md">权限表</a>）。没有的人在选择器里看不到这个命令。比如只给管理员用就填 1（管理频道）。</td></tr>
+  <tr><td><code>permissions</code></td><td>可选。用户在这个频道必须有的权限（数字，见 <a href="llm.md">权限表</a>）。没有的人在选择器里看不到这个命令。比如只给管理员用就填 1（管理频道）。</td></tr>
 </table></div>
 <p>一个机器人最多 50 个命令。清单不合法时返回 400，<code>error</code> 字段会写清楚哪里不对。传 <code>{"commands": []}</code> 就是删光。</p>
 
@@ -339,7 +339,7 @@ async function handle(e) {
 connect();</code></pre>
 
 <h2 id="routes"><span class="n">≡</span>常用接口速查</h2>
-<p>所有接口前面都加 <code>https://chat2.nyaasuki.com/api</code>，请求头带 <code>X-Bot-Token</code>。字段的完整说明在 <a href="bots.md">纯文本版</a>。</p>
+<p>所有接口前面都加 <code>https://chat2.nyaasuki.com/api</code>，请求头带 <code>X-Bot-Token</code>。字段的完整说明在 <a href="llm.md">纯文本版</a>。</p>
 <div class="table"><table>
   <tr><th>做什么</th><th>接口</th><th>需要的权限</th></tr>
   <tr><td>查自己</td><td><code>GET /users/@me</code></td><td></td></tr>
@@ -382,7 +382,7 @@ connect();</code></pre>
 </ul>
 
 <footer>
-  这份文档跟着服务端代码一起更新（<a href="https://github.com/nyaasuki/stoatchat">nyaasuki/stoatchat</a> 的 <code>developers/</code> 目录）。给 AI 用的纯文本版：<a href="bots.md">/developers/bots.md</a>。
+  这份文档跟着服务端代码一起更新（<a href="https://github.com/nyaasuki/stoatchat">nyaasuki/stoatchat</a> 的 <code>developers/</code> 目录）。给 AI 用的纯文本版：<a href="llm.md">/developers/llm.md</a>。
 </footer>
 </main>
 </div>
