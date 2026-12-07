@@ -1,12 +1,13 @@
 name: Fork images (ghcr.io/nyaasuki)
 
-# Builds the API (delta) and events (bonfire) images for the nyaasuki fork.
-# Only these two services carry fork changes (game activity, custom badges);
-# the rest of the stack keeps using the official stoatchat images.
+# Builds the API (delta), events (bonfire) and voice-ingress images for the nyaasuki fork.
+# Only these services carry fork changes (game activity, custom badges, background
+# music voice state); the rest of the stack keeps using the official stoatchat images.
 #
 # Images:
 #   ghcr.io/<owner>/stoat-api
 #   ghcr.io/<owner>/stoat-events
+#   ghcr.io/<owner>/stoat-voice-ingress
 # Tags: `latest` (custom branch), `sha-<short sha>`, and the git tag name for `fork-v*` tags.
 
 on:
@@ -36,7 +37,7 @@ concurrency:
 
 jobs:
   images:
-    name: Build and push api + events
+    name: Build and push api + events + voice-ingress
     # Never run in upstream; upstream has its own pipeline (docker.yaml)
     if: github.repository_owner != 'stoatchat'
     runs-on: ubuntu-latest
@@ -67,6 +68,7 @@ jobs:
           echo "base=ghcr.io/${owner}/stoat-base:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           echo "api=ghcr.io/${owner}/stoat-api" >> "$GITHUB_OUTPUT"
           echo "events=ghcr.io/${owner}/stoat-events" >> "$GITHUB_OUTPUT"
+          echo "voice_ingress=ghcr.io/${owner}/stoat-voice-ingress" >> "$GITHUB_OUTPUT"
 
       # Compiles the whole workspace once; the service images copy binaries out of it.
       # amd64 only: the production server is x86_64.
@@ -138,6 +140,32 @@ jobs:
           tags: ${{ steps.meta-events.outputs.tags }}
           labels: ${{ steps.meta-events.outputs.labels }}
 
+      - name: Metadata (voice-ingress)
+        id: meta-voice-ingress
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.names.outputs.voice_ingress }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/custom' }}
+            type=sha,prefix=sha-
+            type=ref,event=tag
+
+      - name: Build and push voice-ingress
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          # Plain image manifests only: the server pulls through a registry
+          # proxy that fails on attestation/referrer manifests
+          provenance: false
+          sbom: false
+          platforms: linux/amd64
+          file: crates/daemons/voice-ingress/Dockerfile
+          build-args: |
+            BASE_IMAGE=${{ steps.names.outputs.base }}
+          tags: ${{ steps.meta-voice-ingress.outputs.tags }}
+          labels: ${{ steps.meta-voice-ingress.outputs.labels }}
+
       - name: Summary
         run: |
           {
@@ -145,5 +173,6 @@ jobs:
             echo '```'
             echo "${{ steps.meta-api.outputs.tags }}"
             echo "${{ steps.meta-events.outputs.tags }}"
+            echo "${{ steps.meta-voice-ingress.outputs.tags }}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

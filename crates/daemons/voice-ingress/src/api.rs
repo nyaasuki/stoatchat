@@ -1,5 +1,5 @@
 use livekit_api::{access_token::TokenVerifier, webhooks::WebhookReceiver};
-use livekit_protocol::TrackType;
+use livekit_protocol::{TrackSource, TrackType};
 use revolt_database::{
     events::client::EventV1,
     iso8601_timestamp::{Duration, Timestamp},
@@ -9,7 +9,7 @@ use revolt_database::{
         get_call_notification_recipients, get_user_moved_from_voice, get_user_moved_to_voice,
         get_voice_channel_members, set_channel_call_started_system_message,
         take_channel_call_started_system_message, update_voice_state_tracks, RoomMetadata,
-        UserVoiceChannel, VoiceClient,
+        UserVoiceChannel, VoiceClient, BGM_TRACK_NAME,
     },
     Channel, Database, PartialMessage, SystemMessage, AMQP,
 };
@@ -322,11 +322,26 @@ pub async fn ingress(
                 };
             };
 
+            // The client's background music track is published already muted when nobody can hear it yet
+            // (sharing with system audio, or its volume at 0): it only counts once unmuted.
+            // Other sources keep the original rule so they don't depend on track_unmuted webhooks.
+            let is_bgm = track.source == TrackSource::Unknown as i32
+                && track.r#type == TrackType::Audio as i32
+                && track.name == BGM_TRACK_NAME;
+
+            let added = if is_bgm {
+                (event.event == "track_published" && !track.muted) || event.event == "track_unmuted"
+            } else {
+                event.event == "track_published" || event.event == "track_unmuted" // to avoid duplicating this entire case twice
+            };
+
             let partial = update_voice_state_tracks(
                 &channel,
                 user_id,
-                event.event == "track_published" || event.event == "track_unmuted", // to avoid duplicating this entire case twice
+                added,
                 track.source,
+                track.r#type,
+                &track.name,
             )
             .await?;
 
