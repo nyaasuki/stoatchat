@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>写一个机器人 · Stoat 开发者文档</title>
+<meta name="description" content="在 chat2.nyaasuki.com 上写 Stoat 机器人：创建、连接、收发消息、斜杠命令、仅你可见的回复。">
+<link rel="alternate" type="text/markdown" href="llm.md" title="给 AI 看的纯文本版">
+<style>
+:root {
+  color-scheme: light;
+  --body: #e6e4e0; --card: #f4f3f1; --surface: #fbfaf8; --well: #e4e2de; --line: #e3e0db;
+  --ink: #2f2c2a; --text: #3a3633; --sub: #6b6661; --faint: #8a847e;
+  --rose: #e0567a; --rose-deep: #b8325a; --rose-soft: #fbe4ea; --rose-line: #f0b7c6;
+  --mint: #3aa57a; --mint-soft: #e3f3ec; --amber-soft: #f6ead2; --amber: #8a5a12;
+  --link: #2f6fd6; --code: #f6f5f2;
+  --sans: "Inter", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --body: #181716; --card: #262422; --surface: #2a2826; --well: #2b2927; --line: #3a3633;
+    --ink: #ece8e3; --text: #ddd8d2; --sub: #b4ada6; --faint: #8e8780;
+    --rose: #e3608a; --rose-deep: #f28fab; --rose-soft: #47252f; --rose-line: #6b3445;
+    --mint: #4cc08f; --mint-soft: #1f3a2f; --amber-soft: #3d311c; --amber: #e3aa46;
+    --link: #82abf5; --code: #211f1e;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+body { margin: 0; background: var(--body); color: var(--text); font: 15px/1.75 var(--sans); }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.wrap { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 24px; max-width: 1120px; margin: 0 auto; padding: 24px; }
+nav { position: sticky; top: 24px; align-self: start; max-height: calc(100vh - 48px); overflow: auto; background: var(--card); border-radius: 18px; padding: 18px 14px; }
+nav .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px 12px; font-weight: 700; color: var(--ink); }
+nav .brand i { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--rose); color: #fff; font-style: normal; font-size: 16px; }
+nav ol { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+nav li a { display: block; padding: 5px 10px; border-radius: 10px; color: var(--sub); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+nav li a:hover { background: var(--rose-soft); color: var(--rose-deep); text-decoration: none; }
+nav .ai { display: block; margin: 14px 8px 0; padding: 10px 12px; border-radius: 12px; background: var(--well); color: var(--sub); font-size: 12.5px; line-height: 1.55; }
+main { min-width: 0; background: var(--card); border-radius: 18px; padding: 36px 44px 48px; }
+h1 { margin: 0 0 6px; color: var(--ink); font-size: 28px; line-height: 1.3; }
+.lead { margin: 0 0 24px; color: var(--sub); font-size: 15.5px; }
+h2 { margin: 44px 0 12px; padding-top: 4px; color: var(--ink); font-size: 21px; line-height: 1.4; display: flex; align-items: center; gap: 10px; }
+h2 .n { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 9px; background: var(--rose-soft); color: var(--rose-deep); font-size: 14px; }
+h3 { margin: 26px 0 8px; color: var(--ink); font-size: 16.5px; }
+p, ul, ol { margin: 10px 0; }
+li { margin: 4px 0; }
+code { font-family: var(--mono); font-size: 0.88em; background: var(--well); padding: 1px 6px; border-radius: 6px; overflow-wrap: anywhere; }
+pre { position: relative; margin: 12px 0; background: var(--code); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; overflow: auto; font: 13px/1.6 var(--mono); }
+pre code { background: none; padding: 0; font-size: inherit; overflow-wrap: normal; }
+pre .copy { position: absolute; top: 8px; right: 8px; height: 26px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--well); color: var(--sub); font: 600 12px var(--sans); cursor: pointer; opacity: 0; transition: opacity .15s; }
+pre:hover .copy, pre .copy:focus-visible { opacity: 1; }
+.tip, .warn, .new { margin: 14px 0; padding: 12px 16px; border-radius: 14px; font-size: 14px; }
+.tip { background: var(--mint-soft); }
+.warn { background: var(--amber-soft); }
+.warn b { color: var(--amber); }
+.new { background: var(--rose-soft); }
+.tag { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 6px; background: var(--rose); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; vertical-align: 2px; }
+.table { overflow-x: auto; margin: 12px 0; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--sub); font-weight: 600; white-space: nowrap; }
+td code { white-space: nowrap; }
+.steps { counter-reset: step; list-style: none; padding: 0; }
+.steps > li { position: relative; padding-left: 36px; margin: 10px 0; }
+.steps > li::before { counter-increment: step; content: counter(step); position: absolute; left: 0; top: 2px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--well); color: var(--sub); font-size: 12.5px; font-weight: 700; }
+.flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }
+.flow div { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; font-size: 13.5px; line-height: 1.6; }
+.flow b { display: block; color: var(--ink); margin-bottom: 2px; }
+.eph { margin: 14px 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; font-size: 14px; }
+.eph .who { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--ink); }
+.eph .who i { width: 28px; height: 28px; border-radius: 50%; background: var(--rose); flex: none; }
+.eph .bot { padding: 0 5px; border-radius: 5px; background: #3a64a8; color: #fff; font-size: 10px; line-height: 16px; font-style: normal; }
+.eph .meta { margin-top: 6px; color: var(--faint); font-size: 12.5px; }
+footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--faint); font-size: 13px; }
+@media (max-width: 860px) {
+  .wrap { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+  nav { position: static; max-height: none; }
+  main { padding: 24px 18px 36px; }
+  .flow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="目录">
+  <div class="brand"><i>🤖</i>写一个机器人</div>
+  <ol>
+    <li><a href="#before">开始之前</a></li>
+    <li><a href="#create">1. 创建机器人</a></li>
+    <li><a href="#invite">2. 加到服务器</a></li>
+    <li><a href="#connect">3. 连上来</a></li>
+    <li><a href="#messages">4. 收消息、发消息</a></li>
+    <li><a href="#commands">5. 斜杠命令</a></li>
+    <li><a href="#ephemeral">6. 仅你可见的回复</a></li>
+    <li><a href="#example">7. 完整示例</a></li>
+    <li><a href="#routes">常用接口速查</a></li>
+    <li><a href="#errors">出错了怎么办</a></li>
+    <li><a href="#limits">限流和安全</a></li>
+  </ol>
+  <a class="ai" href="llm.md">给 AI / agent 看的纯文本版：<br><code>/developers/llm.md</code></a>
+</nav>
+
+<main>
+<h1>在 Stoat 上写一个机器人</h1>
+<p class="lead">这份教程讲怎么给 chat2.nyaasuki.com 写机器人：从创建账号、连上服务器，到收发消息、做 <code>/</code> 斜杠命令和「仅你可见」的回复。跟着做完大概半小时。</p>
+
+<div class="new">标着 <span class="tag">本站</span> 的功能是我们这台服务器自己加的（斜杠命令、私密回复等），官方 Stoat / Revolt 没有，现成的机器人框架也不认识，要按这里写的接口直接调用。</div>
+
+<h2 id="before"><span class="n">0</span>开始之前</h2>
+<ul>
+  <li>一个 chat2.nyaasuki.com 的账号，和一个你有「管理服务器」权限的服务器（自己建的就行）用来测试。</li>
+  <li>会写一点代码。例子用 <a href="https://nodejs.org/">Node.js</a> 22 或更新的版本，不用装任何包；任何能发 HTTP 请求、能连 WebSocket 的语言都可以。</li>
+</ul>
+<p>机器人和真人用户几乎一样：它也是一个账号，能进服务器、看频道、发消息，权限也一样靠身份组给。区别是它没有密码，用一串<b>令牌</b>登录，而且有些事只有真人能做（建服务器、加好友等）。</p>
+<p>两个地址记一下：</p>
+<div class="table"><table>
+  <tr><th>用途</th><th>地址</th></tr>
+  <tr><td>HTTP 接口（做事情：发消息、建频道…）</td><td><code>https://chat2.nyaasuki.com/api</code></td></tr>
+  <tr><td>WebSocket（收消息：有人说话了、有人进服务器了…）</td><td><code>wss://chat2.nyaasuki.com/ws</code></td></tr>
+</table></div>
+
+<h2 id="create"><span class="n">1</span>创建机器人</h2>
+<ol class="steps">
+  <li>打开桌面客户端，进 <b>设置 → 我的机器人</b>，点 <b>创建机器人</b>，起个名字（2 到 32 个字，字母、数字、<code>_</code>、<code>.</code>、<code>-</code>）。</li>
+  <li>点进刚建好的机器人，在 <b>令牌</b> 那一栏点 <b>显示</b> 或 <b>复制</b>。这串 64 位的字符就是机器人的「密码」。</li>
+  <li>可以顺手换个头像，别人在消息里看到的就是它。</li>
+</ol>
+<div class="warn"><b>令牌千万别发给别人，也别提交到 GitHub。</b>谁拿到令牌谁就能用你的机器人做任何事。万一泄露了，在同一个页面点 <b>重置</b>，旧令牌马上失效。</div>
+
+<h2 id="invite"><span class="n">2</span>把机器人加到服务器</h2>
+<ol class="steps">
+  <li>还是在机器人的页面，找到 <b>加到服务器</b>，选一个服务器，点 <b>加进去</b>。需要你在那个服务器有「管理服务器」权限。</li>
+  <li>到服务器设置里给机器人一个身份组，按它要干的活勾权限。最少要「查看频道」和「发送消息」；如果要建删频道，还要「管理频道」和「管理权限」。</li>
+</ol>
+<div class="tip">机器人默认是<b>私有</b>的，只有你能把它加到服务器。打开「公开」以后，别人知道它的 ID 也能加。</div>
+
+<h2 id="connect"><span class="n">3</span>连上来</h2>
+<p>机器人靠 WebSocket 实时收消息。先连上这个地址：</p>
+<pre><code>wss://chat2.nyaasuki.com/ws?version=1&amp;format=json</code></pre>
+<p>连上后第一条发令牌：</p>
+<pre><code>{"type":"Authenticate","token":"你的令牌"}</code></pre>
+<div class="tip">也可以把令牌直接拼在地址里（<code>&amp;token=…</code>），但地址会被写进服务器访问日志，不推荐。</div>
+<p>令牌对了，服务器会先发 <code>{"type":"Authenticated"}</code>，再发一个很大的 <code>Ready</code>，里面是机器人能看到的所有服务器、频道和用户。之后有什么事就推什么事过来，每条都是一个带 <code>type</code> 的 JSON。</p>
+<p>两件必须做的事：</p>
+<ul>
+  <li><b>心跳</b>：每 20 秒左右发一次 <code>{"type":"Ping","data":123}</code>，服务器会回 <code>Pong</code>。长时间不发，中间的网络设备可能会把连接掐掉。</li>
+  <li><b>断线重连</b>：连接断了就等一会儿再连，等待时间 1 秒、2 秒、4 秒……翻倍，最多 1 分钟。断线期间的消息不会补发，需要的话用 HTTP 接口去拉。</li>
+</ul>
+<p>服务器偶尔会把多件事打包成 <code>{"type":"Bulk","v":[…]}</code> 一起发，拆开逐个处理就行。不认识的 <code>type</code> 直接忽略，以后可能会加新的。</p>
+
+<h2 id="messages"><span class="n">4</span>收消息、发消息</h2>
+<p>频道里每来一条新消息，机器人都会收到一个 <code>Message</code> 事件（包括它自己发的，记得跳过）：</p>
+<pre><code>{
+  "type": "Message",
+  "_id": "01JF…",          // 消息 ID
+  "channel": "01JE…",      // 频道 ID
+  "author": "01JD…",       // 谁发的
+  "content": "!ping"
+}</code></pre>
+<p>发消息用 HTTP，请求头带上 <code>X-Bot-Token</code>：</p>
+<pre><code>POST https://chat2.nyaasuki.com/api/channels/{频道ID}/messages
+X-Bot-Token: 你的令牌
+Content-Type: application/json
+
+{ "content": "pong", "replies": [{ "id": "要回复的消息ID", "mention": false }] }</code></pre>
+<p>内容支持 Markdown。提到某人写 <code>&lt;@用户ID&gt;</code>，提到频道写 <code>&lt;#频道ID&gt;</code>。还可以带卡片（embeds）：</p>
+<pre><code>{ "embeds": [{ "title": "今日天气", "description": "晴，18°C", "colour": "#e0567a" }] }</code></pre>
+
+<h2 id="commands"><span class="n">5</span>斜杠命令<span class="tag">本站</span></h2>
+<p>用户在输入框里打 <code>/</code>，会弹出所有机器人的命令，选一个、填好参数、回车就运行。<b>运行命令不会在频道里留下任何消息</b>，别人看不到你用了什么命令，只有机器人收到通知。</p>
+<div class="flow">
+  <div><b>① 登记</b>机器人启动时把自己的命令清单交给服务器</div>
+  <div><b>② 调用</b>用户在客户端选命令、填参数，服务器检查参数</div>
+  <div><b>③ 收到</b>机器人的 WebSocket 收到 <code>CommandInvoke</code></div>
+  <div><b>④ 回复</b>发普通消息，或者只给这个人看的私密回复</div>
+</div>
+
+<h3>① 登记命令</h3>
+<p>每次启动调用一次就好，它会<b>整个替换</b>旧清单：</p>
+<pre><code>PUT https://chat2.nyaasuki.com/api/bots/{机器人ID}/commands
+
+{
+  "commands": [
+    { "name": "ping", "description": "看看机器人在不在" },
+    {
+      "name": "抽签",
+      "description": "从几个选项里随机挑一个",
+      "options": [
+        { "name": "选项", "description": "用空格隔开", "type": "string", "required": true },
+        { "name": "公开", "description": "让大家都看到结果", "type": "boolean" }
+      ]
+    }
+  ]
+}</code></pre>
+<div class="table"><table>
+  <tr><th>字段</th><th>说明</th></tr>
+  <tr><td><code>name</code></td><td>命令名，不带 <code>/</code>。1 到 32 个字，可以用中文；只能有字母、数字、<code>_</code>、<code>-</code>，不能有大写字母（任何文字的大写都不行），不能有空格。同一个机器人不能重名。</td></tr>
+  <tr><td><code>description</code></td><td>在选择器里显示的说明，1 到 100 个字。</td></tr>
+  <tr><td><code>options</code></td><td>参数，最多 10 个，<b>必填的要排在前面</b>。</td></tr>
+  <tr><td><code>options[].type</code></td><td><code>string</code> 文字、<code>integer</code> 整数、<code>boolean</code> 是/否、<code>user</code> 某个成员、<code>channel</code> 某个频道、<code>role</code> 某个身份组。</td></tr>
+  <tr><td><code>options[].choices</code></td><td>可选。给出固定选项让用户点选，最多 25 个，只有文字和整数参数能用，例如 <code>[{"name":"半小时","value":30}]</code>。<code>value</code> 不能重复，文字值最多 100 个字。</td></tr>
+  <tr><td><code>permissions</code></td><td>可选。用户在这个频道必须有的权限（数字，见 <a href="llm.md">权限表</a>）。没有的人在选择器里看不到这个命令。比如只给管理员用就填 1（管理频道）。只能填权限表里有的位。</td></tr>
+</table></div>
+<p>一个机器人最多 50 个命令。清单不合法时返回 400，<code>error</code> 字段会写清楚哪里不对。传 <code>{"commands": []}</code> 就是删光。</p>
+
+<h3>② 用户调用时，服务器替你检查</h3>
+<p>用户点运行以后，服务器会先检查：这个人能在这里发言吗？机器人在这个频道、能在这里发言吗？命令存在吗？有没有要求的权限？必填参数都填了吗？类型对不对？选的成员、身份组是不是这个服务器的？选的频道是不是这个服务器的、调用的人自己看不看得见？机器人在线吗？都通过了才转给机器人。所以参数的<b>格式</b>不用再校验。</p>
+<div class="tip"><b>但权限要机器人自己判断。</b>服务器只保证选的成员、频道、身份组存在于本服务器，不管调用的人有没有权对它做这件事。比如 <code>/踢人 成员:小明</code>，机器人要先看调用的人有没有踢人的权限（事件里的 <code>member.roles</code>，或者用接口查），否则谁都能借机器人的手踢人。</div>
+<p>调用命令和发消息共用同一个限流（每个频道 7 秒 7 次）。在只读频道（没有发言权限）里，选择器里不会有命令；机器人自己在频道里不能发言时，它的命令也不会出现。</p>
+
+<h3>③ 机器人收到 <code>CommandInvoke</code></h3>
+<pre><code>{
+  "type": "CommandInvoke",
+  "id": "01JG…",            // 这次调用的 ID，15 分钟内有效，私密回复要用
+  "command": "抽签",
+  "options": [
+    { "name": "选项", "value": "火锅 烤肉 寿司" },
+    { "name": "公开", "value": true }
+  ],
+  "channel": "01JE…",       // 在哪个频道用的
+  "server": "01JC…",        // 私信里没有这个字段
+  "user": { "_id": "01JD…", "username": "daofeng", … },   // 谁用的
+  "member": { … }           // 这个人在服务器里的资料，私信里没有
+}</code></pre>
+<p>参数值的类型：文字、成员、频道、身份组都是字符串（后三个是 ID），整数是数字，是/否是 <code>true</code>/<code>false</code>。没填的可选参数不会出现在 <code>options</code> 里。</p>
+
+<h3>④ 回复</h3>
+<p>想让大家都看到，就照常发消息到 <code>channel</code>；只想让用命令的人看到，用下一节的私密回复。两种可以一起用。</p>
+<div class="tip">收到命令后最好几秒内回点什么。客户端先显示一行「正在等待机器人…」，大约 15 秒没回复就显示「没有回应」。要干很久的活，先私密回一句「处理中…」。</div>
+<div class="tip">机器人同时开了几个 WebSocket 连接，每个连接都会收到同一次调用。只开一个连接，或者按 <code>id</code> 去重。</div>
+
+<h2 id="ephemeral"><span class="n">6</span>仅你可见的回复<span class="tag">本站</span></h2>
+<p>像 Discord 那样，在频道里显示一条<b>只有某一个人能看到</b>的消息：</p>
+<div class="eph">
+  <div class="who"><i></i>抽签姬 <em class="bot">BOT</em></div>
+  <div>🎲 抽到了：<b>烤肉</b></div>
+  <div class="meta">👁 仅你可见 · 忽略</div>
+</div>
+<pre><code>POST https://chat2.nyaasuki.com/api/channels/{频道ID}/ephemeral
+
+{
+  "interaction": "01JG…",   // 回复哪次命令调用；填了就自动发给调用的人
+  "content": "🎲 抽到了：**烤肉**"
+}</code></pre>
+<ul>
+  <li>不是回复命令、只是想私下提醒某人（比如「频道 5 分钟后关闭」），不填 <code>interaction</code>，改填 <code>"user": "用户ID"</code>，这个人必须能看到这个频道。</li>
+  <li>可以带 <code>embeds</code> 卡片，但卡片里不能放图片文件（<code>media</code>）。</li>
+  <li>机器人要在这个频道有「查看频道」和「发送消息」权限。和发消息共用限流。</li>
+  <li>不能换名字和头像（不支持 <code>masquerade</code>），总是显示机器人本来的名字和头像，防止冒充。</li>
+  <li>服务器会给每条私密消息记一行日志（哪个机器人、发给谁、哪个频道，不记内容），方便管理员排查。</li>
+  <li>这种消息<b>不保存</b>：不能被拉取、编辑、删除、回复、加表情，用户重启客户端就没了。适合放结果、提示和错误信息，重要内容请发普通消息。</li>
+  <li>只有我们的桌面客户端（0.2.5 起）会显示，网页端不显示。</li>
+</ul>
+
+<h2 id="example"><span class="n">7</span>完整示例</h2>
+<p>把下面的代码存成 <code>bot.mjs</code>，然后运行 <code>BOT_TOKEN=你的令牌 node bot.mjs</code>（Windows PowerShell：<code>$env:BOT_TOKEN="你的令牌"; node bot.mjs</code>）。它会：登记 <code>/ping</code> 和 <code>/抽签</code> 两个命令；有人发 <code>!ping</code> 就回 pong；有人用命令就回复。</p>
+<pre><code>const TOKEN = process.env.BOT_TOKEN;
+const API = "https://chat2.nyaasuki.com/api";
+const WS = "wss://chat2.nyaasuki.com/ws";
+
+// 调 HTTP 接口的小工具
+async function api(method, path, body) {
+  const res = await fetch(API + path, {
+    method,
+    headers: { "X-Bot-Token": TOKEN, "Content-Type": "application/json" },
+    body: body &amp;&amp; JSON.stringify(body),
+  });
+  const data = res.status === 204 ? null : await res.json();
+  if (!res.ok) throw new Error(`${method} ${path} 失败：${JSON.stringify(data)}`);
+  return data;
+}
+
+const me = await api("GET", "/users/@me");
+
+// ① 登记命令
+await api("PUT", `/bots/${me._id}/commands`, {
+  commands: [
+    { name: "ping", description: "看看机器人在不在" },
+    {
+      name: "抽签",
+      description: "从几个选项里随机挑一个",
+      options: [
+        { name: "选项", description: "用空格隔开", type: "string", required: true },
+        { name: "公开", description: "让大家都看到结果", type: "boolean" },
+      ],
+    },
+  ],
+});
+
+// 连 WebSocket，断了自动重连
+function connect(wait = 1000) {
+  const ws = new WebSocket(`${WS}?version=1&amp;format=json`);
+  let heartbeat;
+  ws.onopen = () =&gt; {
+    wait = 1000;
+    ws.send(JSON.stringify({ type: "Authenticate", token: TOKEN }));
+    heartbeat = setInterval(() =&gt; ws.send(JSON.stringify({ type: "Ping", data: Date.now() })), 20000);
+  };
+  ws.onclose = () =&gt; {
+    clearInterval(heartbeat);
+    setTimeout(() =&gt; connect(Math.min(wait * 2, 60000)), wait);
+  };
+  ws.onmessage = async ({ data }) =&gt; {
+    const event = JSON.parse(data);
+    const events = event.type === "Bulk" ? event.v : [event];
+    for (const e of events) await handle(e).catch(console.error);
+  };
+}
+
+async function handle(e) {
+  if (e.type === "Ready") console.log(`${me.username} 上线了`);
+
+  // 普通消息
+  if (e.type === "Message" &amp;&amp; e.author !== me._id &amp;&amp; e.content === "!ping") {
+    await api("POST", `/channels/${e.channel}/messages`, {
+      content: "pong",
+      replies: [{ id: e._id, mention: false }],
+    });
+  }
+
+  // ③ 有人用了命令
+  if (e.type === "CommandInvoke") {
+    const opt = Object.fromEntries(e.options.map((o) =&gt; [o.name, o.value]));
+
+    if (e.command === "ping") {
+      // ④ 私密回复，只有用命令的人能看到
+      await api("POST", `/channels/${e.channel}/ephemeral`, { interaction: e.id, content: "在的～" });
+    }
+
+    if (e.command === "抽签") {
+      const items = opt["选项"].split(/\s+/).filter(Boolean);
+      const pick = items[Math.floor(Math.random() * items.length)];
+      if (opt["公开"]) {
+        await api("POST", `/channels/${e.channel}/messages`, {
+          content: `&lt;@${e.user._id}&gt; 抽签结果：**${pick}**`,
+        });
+      } else {
+        await api("POST", `/channels/${e.channel}/ephemeral`, { interaction: e.id, content: `🎲 抽到了：**${pick}**` });
+      }
+    }
+  }
+}
+
+connect();</code></pre>
+
+<h2 id="routes"><span class="n">≡</span>常用接口速查</h2>
+<p>所有接口前面都加 <code>https://chat2.nyaasuki.com/api</code>，请求头带 <code>X-Bot-Token</code>。字段的完整说明在 <a href="llm.md">纯文本版</a>。</p>
+<div class="table"><table>
+  <tr><th>做什么</th><th>接口</th><th>需要的权限</th></tr>
+  <tr><td>查自己</td><td><code>GET /users/@me</code></td><td></td></tr>
+  <tr><td>发消息</td><td><code>POST /channels/{频道}/messages</code></td><td>发送消息</td></tr>
+  <tr><td>改自己的消息</td><td><code>PATCH /channels/{频道}/messages/{消息}</code></td><td></td></tr>
+  <tr><td>删消息</td><td><code>DELETE /channels/{频道}/messages/{消息}</code></td><td>自己的随便删；别人的要「管理消息」</td></tr>
+  <tr><td>拉历史消息</td><td><code>GET /channels/{频道}/messages?limit=50</code></td><td>读取消息记录</td></tr>
+  <tr><td>加表情回应</td><td><code>PUT /channels/{频道}/messages/{消息}/reactions/{表情}</code></td><td>添加回应</td></tr>
+  <tr><td>查成员列表</td><td><code>GET /servers/{服务器}/members</code></td><td></td></tr>
+  <tr><td>私信某人</td><td><code>GET /users/{用户}/dm</code> 拿到私信频道，再往里发消息</td><td></td></tr>
+  <tr><td>建频道</td><td><code>POST /servers/{服务器}/channels</code>，<code>{"type":"Text"或"Voice","name":"…"}</code></td><td>管理频道</td></tr>
+  <tr><td>删频道</td><td><code>DELETE /channels/{频道}</code></td><td>管理频道</td></tr>
+  <tr><td>改频道默认权限</td><td><code>PUT /channels/{频道}/permissions/default</code></td><td>管理权限</td></tr>
+  <tr><td>改某个身份组在频道的权限</td><td><code>PUT /channels/{频道}/permissions/{身份组}</code></td><td>管理权限</td></tr>
+  <tr><td>登记命令 <span class="tag">本站</span></td><td><code>PUT /bots/{机器人}/commands</code></td><td></td></tr>
+  <tr><td>私密回复 <span class="tag">本站</span></td><td><code>POST /channels/{频道}/ephemeral</code></td><td>查看频道、发送消息</td></tr>
+</table></div>
+
+<h2 id="errors"><span class="n">!</span>出错了怎么办</h2>
+<p>出错时接口返回一个 JSON，<code>type</code> 告诉你是什么错：</p>
+<div class="table"><table>
+  <tr><th>type</th><th>意思</th><th>怎么办</th></tr>
+  <tr><td><code>InvalidSession</code></td><td>令牌不对</td><td>检查令牌，是不是被重置了</td></tr>
+  <tr><td><code>MissingPermission</code></td><td>机器人（或用命令的人）缺权限，<code>permission</code> 字段写了缺哪个，比如 <code>"ManageChannel"</code></td><td>去服务器设置给机器人的身份组加上</td></tr>
+  <tr><td><code>FailedValidation</code></td><td>发的内容格式不对</td><td>看 <code>error</code> 字段</td></tr>
+  <tr><td><code>NotFound</code> / <code>UnknownChannel</code></td><td>东西不存在，或者机器人看不到</td><td></td></tr>
+  <tr><td><code>EmptyMessage</code> / <code>PayloadTooLarge</code></td><td>消息是空的 / 太长：上限 2000 <b>字节</b>（UTF-8），中文一个字占 3 字节，大约 666 个汉字</td><td></td></tr>
+  <tr><td><code>UnknownInteraction</code> <span class="tag">本站</span></td><td>调用 ID 过期了（超过 15 分钟）或者不是这个频道的</td><td>改发普通消息，或者带 <code>user</code> 发私密消息</td></tr>
+  <tr><td><code>UnknownCommand</code> <span class="tag">本站</span></td><td>（用户那边看到）没有这个命令，或者机器人不在这个频道</td><td></td></tr>
+  <tr><td><code>BotOffline</code> <span class="tag">本站</span></td><td>（用户那边看到）机器人没连着 WebSocket</td><td>检查机器人进程是不是挂了</td></tr>
+</table></div>
+
+<h2 id="limits"><span class="n">⏱</span>限流和安全</h2>
+<ul>
+  <li>发消息、调用命令、私密回复共用一个限流：每个频道 7 秒内最多 7 次；其他频道操作 10 秒内 15 次。超了返回 429，响应头 <code>X-RateLimit-Reset-After</code>（或者返回体里的 <code>retry_after</code>）告诉你还要等多少毫秒。</li>
+  <li>频道开了慢速模式，机器人也要遵守，除非给它「绕过慢速模式」权限。</li>
+  <li>令牌放环境变量或配置文件里，别写死在代码里、别提交到仓库。</li>
+  <li>只给机器人它真正需要的权限。</li>
+  <li>机器人不能建服务器、加好友、举报、搜索消息，这些只有真人能做。</li>
+</ul>
+
+<footer>
+  这份文档跟着服务端代码一起更新（<a href="https://github.com/nyaasuki/stoatchat">nyaasuki/stoatchat</a> 的 <code>developers/</code> 目录）。给 AI 用的纯文本版：<a href="llm.md">/developers/llm.md</a>。
+</footer>
+</main>
+</div>
+<script>
+for (const pre of document.querySelectorAll('pre')) {
+  const b = document.createElement('button');
+  b.className = 'copy'; b.type = 'button'; b.textContent = '复制';
+  b.onclick = async () => {
+    await navigator.clipboard.writeText(pre.querySelector('code').innerText);
+    b.textContent = '已复制'; setTimeout(() => (b.textContent = '复制'), 1500);
+  };
+  pre.appendChild(b);
+}
+</script>
+</body>
+</html>

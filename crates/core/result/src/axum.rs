@@ -62,6 +62,9 @@ impl IntoResponse for Error {
             ErrorType::IsBot => StatusCode::BAD_REQUEST,
             ErrorType::IsNotBot => StatusCode::BAD_REQUEST,
             ErrorType::BotIsPrivate => StatusCode::FORBIDDEN,
+            ErrorType::UnknownCommand => StatusCode::NOT_FOUND,
+            ErrorType::BotOffline => StatusCode::SERVICE_UNAVAILABLE,
+            ErrorType::UnknownInteraction => StatusCode::NOT_FOUND,
 
             ErrorType::CannotReportYourself => StatusCode::BAD_REQUEST,
 

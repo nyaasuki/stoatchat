@@ -167,6 +167,12 @@ pub enum ErrorType {
     IsBot,
     IsNotBot,
     BotIsPrivate,
+    /// The bot has no command with that name (custom fork)
+    UnknownCommand,
+    /// The bot is not connected right now (custom fork)
+    BotOffline,
+    /// Interaction id unknown, expired or not this bot's (custom fork)
+    UnknownInteraction,
 
     // ? User safety related errors
     CannotReportYourself,

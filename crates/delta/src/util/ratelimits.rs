@@ -49,8 +49,10 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 }
                 ("bots", _, _, _) => ("bots", None),
                 ("channels", Some(id), extra, _) => {
+                    // Running a command and private replies cost the same
+                    // as sending a message (custom fork)
                     if method == Method::Post
-                        && let Some("messages") = extra
+                        && let Some("messages" | "commands" | "ephemeral") = extra
                     {
                         return ("channels/<id>/post", Some(id));
                     }

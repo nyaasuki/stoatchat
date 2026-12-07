@@ -3,7 +3,7 @@ use revolt_result::Error;
 use serde::{Deserialize, Serialize};
 
 use revolt_models::v0::{
-    AppendMessage, Channel, ChannelSlowmode, ChannelUnread, ChannelVoiceState, Emoji,
+    AppendMessage, Channel, CommandInvocation, EphemeralMessage, ChannelSlowmode, ChannelUnread, ChannelVoiceState, Emoji,
     FieldsChannel, FieldsMember, FieldsMessage, FieldsRole, FieldsServer, FieldsUser,
     FieldsWebhook, Member, MemberCompositeKey, Message, PartialChannel, PartialEmoji,
     PartialMember, PartialMessage, PartialRole, PartialServer, PartialUser, PartialUserVoiceState,
@@ -386,6 +386,14 @@ pub enum EventV1 {
         started_at: Option<Timestamp>,
         ended: bool,
     },
+
+    /// A user ran one of this bot's slash commands (custom fork).
+    /// Only sent to the bot.
+    CommandInvoke(CommandInvocation),
+
+    /// A message only this user can see (custom fork).
+    /// Never stored; gone after a reload.
+    EphemeralMessage(EphemeralMessage),
 }
 
 impl EventV1 {
@@ -401,6 +409,8 @@ impl EventV1 {
             | UserSettingsUpdate { .. }
             | UserSlowmodes { .. }
             | UserMoveVoiceChannel { .. }
+            | CommandInvoke(..)
+            | EphemeralMessage(..)
             | ChannelCreate(Channel::DirectMessage { .. } | Channel::Group { .. })
             | ServerCreate { .. } => format!("{channel}!"),
 

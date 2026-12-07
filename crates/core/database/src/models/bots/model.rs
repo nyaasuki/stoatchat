@@ -41,6 +41,10 @@ auto_derived_partial!(
         /// Enum of bot flags
         #[serde(skip_serializing_if = "Option::is_none")]
         pub flags: Option<i32>,
+
+        /// Slash commands this bot offers (custom fork)
+        #[serde(skip_serializing_if = "Vec::is_empty", default)]
+        pub commands: Vec<revolt_models::v0::BotCommand>,
     },
     "PartialBot"
 );
@@ -68,6 +72,7 @@ impl Default for Bot {
             terms_of_service_url: Default::default(),
             privacy_policy_url: Default::default(),
             flags: Default::default(),
+            commands: Default::default(),
         }
     }
 }
