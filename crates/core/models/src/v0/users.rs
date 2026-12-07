@@ -353,6 +353,10 @@ auto_derived_partial!(
         pub is_publishing: bool,
         pub screensharing: bool,
         pub camera: bool,
+        /// Whether the user is playing background music into the call
+        /// (an audio track named `bgm` with the `unknown` source, sent by the desktop client)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub music: bool,
     },
     "PartialUserVoiceState"
 );
@@ -370,5 +374,24 @@ impl CheckRelationship for Vec<Relationship> {
         }
 
         RelationshipStatus::None
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod voice_state_tests {
+    use super::*;
+
+    /// Old servers, bots and clients don't know `music`: a state without it must still parse.
+    #[test]
+    fn voice_state_without_music_parses() {
+        let state: UserVoiceState = serde_json::from_str(
+            r#"{"id":"u","joined_at":"2026-12-08T00:00:00Z","is_receiving":true,"is_publishing":false,"screensharing":false,"camera":false}"#,
+        )
+        .unwrap();
+        assert!(!state.music);
+
+        let partial: PartialUserVoiceState = serde_json::from_str(r#"{"camera":true}"#).unwrap();
+        assert_eq!(partial.music, None);
+        assert!(!serde_json::to_string(&partial).unwrap().contains("music"));
     }
 }

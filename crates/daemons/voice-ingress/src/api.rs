@@ -327,6 +327,8 @@ pub async fn ingress(
                 user_id,
                 event.event == "track_published" || event.event == "track_unmuted", // to avoid duplicating this entire case twice
                 track.source,
+                track.r#type,
+                &track.name,
             )
             .await?;
 

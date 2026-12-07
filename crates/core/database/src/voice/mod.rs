@@ -7,7 +7,7 @@ use crate::{
     Database, Server,
 };
 use iso8601_timestamp::{Duration, Timestamp};
-use livekit_protocol::{ParticipantPermission, TrackSource};
+use livekit_protocol::{ParticipantPermission, TrackSource, TrackType};
 use redis_kiss::{
     get_connection as _get_connection,
     redis::{FromRedisValue, Pipeline, RedisError, RedisWrite, ToRedisArgs, Value},
@@ -153,6 +153,12 @@ pub async fn get_user_voice_channel_in_server(
     conn.get(&unique_key).await.to_internal_error()
 }
 
+/// Name of the desktop client's background music track (`BGM_TRACK` in the client).
+///
+/// LiveKit's track sources are a fixed protocol enum, so the music track is told apart
+/// by its name: an audio track with the `unknown` source named this is background music.
+pub const BGM_TRACK_NAME: &str = "bgm";
+
 /// Track sources a member may publish in a voice channel.
 ///
 /// LiveKit treats an empty list as "every source", so callers must not grant
@@ -215,6 +221,7 @@ pub async fn create_voice_state(
         is_publishing: false,
         screensharing: false,
         camera: false,
+        music: false,
     };
 
     Pipeline::new()
@@ -240,6 +247,8 @@ pub async fn create_voice_state(
             voice_state.screensharing,
         )
         .set(format!("camera:{unique_key}"), voice_state.camera)
+        // always written on join: a key left over from an older deployment must not carry over
+        .set(format!("music:{unique_key}"), voice_state.music)
         .query_async::<_, ()>(&mut get_connection().await?.into_inner())
         .await
         .to_internal_error()?;
@@ -263,6 +272,7 @@ pub async fn delete_voice_state(channel: &UserVoiceChannel, user_id: &str) -> Re
             format!("is_receiving:{unique_key}"),
             format!("screensharing:{unique_key}"),
             format!("camera:{unique_key}"),
+            format!("music:{unique_key}"),
             unique_key.clone(),
         ])
         .query_async(&mut get_connection().await?.into_inner())
@@ -289,6 +299,7 @@ pub async fn delete_channel_voice_state(
             format!("is_receiving:{unique_key}"),
             format!("screensharing:{unique_key}"),
             format!("camera:{unique_key}"),
+            format!("music:{unique_key}"),
             unique_key.clone(),
         ]);
     }
@@ -304,8 +315,17 @@ pub async fn update_voice_state_tracks(
     user_id: &str,
     added: bool,
     track: i32,
+    track_type: i32,
+    track_name: &str,
 ) -> Result<PartialUserVoiceState> {
     let partial = match track {
+        /* TrackSource::Unknown: background music if it's the client's audio track named `bgm` */
+        0 if track_type == TrackType::Audio as i32 && track_name == BGM_TRACK_NAME => {
+            PartialUserVoiceState {
+                music: Some(added),
+                ..Default::default()
+            }
+        }
         /* TrackSource::Unknown */ 0 => PartialUserVoiceState::default(),
         /* TrackSource::Camera */
         1 => PartialUserVoiceState {
@@ -359,6 +379,10 @@ pub async fn update_voice_state(
         pipeline.set(format!("screensharing:{unique_key}"), screensharing);
     }
 
+    if let Some(music) = &partial.music {
+        pipeline.set(format!("music:{unique_key}"), music);
+    }
+
     pipeline
         .query_async(&mut get_connection().await?.into_inner())
         .await
@@ -384,7 +408,15 @@ pub async fn get_voice_state(
         channel.server_id.as_ref().unwrap_or(&channel.id)
     );
 
-    let (joined_at, is_publishing, is_receiving, screensharing, camera) = get_connection()
+    // `music` was added later: users already in a call when it was deployed have no key, read that as false
+    let (joined_at, is_publishing, is_receiving, screensharing, camera, music): (
+        Option<i64>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+    ) = get_connection()
         .await?
         .mget(&[
             format!("joined_at:{unique_key}"),
@@ -392,6 +424,7 @@ pub async fn get_voice_state(
             format!("is_receiving:{unique_key}"),
             format!("screensharing:{unique_key}"),
             format!("camera:{unique_key}"),
+            format!("music:{unique_key}"),
         ])
         .await
         .to_internal_error()?;
@@ -418,6 +451,7 @@ pub async fn get_voice_state(
             is_publishing,
             screensharing,
             camera,
+            music: music.unwrap_or(false),
         })),
         _ => Ok(None),
     }
@@ -550,6 +584,8 @@ pub async fn sync_user_voice_permissions(
         update_event.camera = voice_state.camera.then_some(can_video);
         update_event.screensharing = voice_state.screensharing.then_some(can_video);
         update_event.is_publishing = voice_state.is_publishing.then_some(can_speak);
+        // background music needs the same permissions as the join token's `unknown` source
+        update_event.music = voice_state.music.then_some(can_speak && can_video);
 
         update_voice_state(&user_voice_channel, &user.id, &update_event).await?;
 
