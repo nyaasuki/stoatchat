@@ -1,6 +1,7 @@
 use revolt_rocket_okapi::revolt_okapi::openapi3::OpenApi;
 use rocket::Route;
 
+mod commands_set;
 mod create;
 mod delete;
 mod discover;
@@ -13,6 +14,8 @@ mod invite;
 pub fn routes() -> (Vec<Route>, OpenApi) {
     openapi_get_routes_spec![
         create::create_bot,
+        commands_set::set_bot_commands,
+        commands_set::fetch_bot_commands,
         invite::invite_bot,
         fetch_public::fetch_public_bot,
         fetch::fetch_bot,

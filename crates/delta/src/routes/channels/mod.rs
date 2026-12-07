@@ -5,6 +5,7 @@ mod channel_ack;
 mod channel_delete;
 mod channel_edit;
 mod channel_fetch;
+mod commands;
 mod group_add_member;
 mod group_create;
 mod group_remove_member;
@@ -14,6 +15,7 @@ mod message_bulk_delete;
 mod message_clear_reactions;
 mod message_delete;
 mod message_edit;
+mod message_ephemeral;
 mod message_fetch;
 mod message_pin;
 mod message_query;
@@ -58,5 +60,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         message_clear_reactions::clear_reactions,
         webhook_create::create_webhook,
         webhook_fetch_all::fetch_webhooks,
+        commands::list_commands,
+        commands::invoke_command,
+        message_ephemeral::send_ephemeral,
     ]
 }

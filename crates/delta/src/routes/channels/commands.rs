@@ -1,0 +1,440 @@
+//! Slash commands in a channel (custom fork): list what can be run here,
+//! and run one. Running a command posts nothing in the channel; the
+//! invocation goes only to the bot.
+
+use std::collections::HashSet;
+
+use revolt_database::{
+    events::client::EventV1, util::permissions::DatabasePermissionQuery,
+    util::reference::Reference, Channel, Database, User,
+};
+use revolt_models::v0;
+use revolt_permissions::{calculate_channel_permissions, ChannelPermission, PermissionValue};
+use revolt_result::{create_error, Result};
+use rocket::{serde::json::Json, State};
+use ulid::Ulid;
+use validator::Validate;
+
+use crate::util::interactions::{can_see_channel, store_interaction, StoredInteraction};
+
+/// Ids of bot users that are in this channel and can see it
+async fn bots_in_channel(db: &Database, channel: &Channel) -> Result<Vec<User>> {
+    #[allow(deprecated)]
+    let candidate_ids: Vec<String> = match channel {
+        Channel::TextChannel { server, .. } => db
+            .fetch_all_members(server)
+            .await?
+            .into_iter()
+            .map(|m| m.id.user)
+            .collect(),
+        Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. } => {
+            recipients.clone()
+        }
+        Channel::SavedMessages { .. } => vec![],
+    };
+
+    if candidate_ids.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let mut bots = vec![];
+    for user in db.fetch_users(&candidate_ids).await? {
+        if user.bot.is_some() && can_see_channel(db, channel, &user).await? {
+            bots.push(user);
+        }
+    }
+
+    Ok(bots)
+}
+
+fn may_use(command: &v0::BotCommand, permissions: &PermissionValue) -> bool {
+    command
+        .permissions
+        .is_none_or(|bits| permissions.has(bits as u64))
+}
+
+/// # List Channel Commands
+///
+/// Lists the slash commands the current user can run in this channel,
+/// grouped by bot. Only bots that are in the channel and can see it are
+/// included, and commands needing permissions the user lacks are left out.
+/// (Custom fork.)
+#[openapi(tag = "Bots")]
+#[get("/<target>/commands")]
+pub async fn list_commands(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+) -> Result<Json<Vec<v0::ChannelBotCommands>>> {
+    let channel = target.as_channel(db).await?;
+    let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+
+    let mut result = vec![];
+    for bot_user in bots_in_channel(db, &channel).await? {
+        if bot_user.id == user.id {
+            continue;
+        }
+
+        let Ok(bot) = db.fetch_bot(&bot_user.id).await else {
+            continue;
+        };
+
+        let commands: Vec<v0::BotCommand> = bot
+            .commands
+            .into_iter()
+            .filter(|c| may_use(c, &permissions))
+            .collect();
+
+        if !commands.is_empty() {
+            result.push(v0::ChannelBotCommands {
+                bot: bot.id,
+                commands,
+            });
+        }
+    }
+
+    Ok(Json(result))
+}
+
+/// Check option values against the command's declared options
+async fn validate_options(
+    db: &Database,
+    channel: &Channel,
+    command: &v0::BotCommand,
+    given: Vec<v0::CommandOptionValue>,
+) -> std::result::Result<Vec<v0::CommandOptionValue>, String> {
+    let mut seen = HashSet::new();
+
+    for value in &given {
+        let Some(option) = command.options.iter().find(|o| o.name == value.name) else {
+            return Err(format!("unknown option `{}`", value.name));
+        };
+
+        if !seen.insert(value.name.as_str()) {
+            return Err(format!("option `{}` given twice", value.name));
+        }
+
+        if !option.option_type.accepts(&value.value) {
+            return Err(format!("option `{}` has the wrong type", value.name));
+        }
+
+        if !option.choices.is_empty() && !option.choices.iter().any(|c| c.value == value.value) {
+            return Err(format!("option `{}` must be one of its choices", value.name));
+        }
+
+        if let v0::CommandValue::String(s) = &value.value {
+            if s.chars().count() > 2000 {
+                return Err(format!("option `{}` is too long", value.name));
+            }
+
+            #[allow(deprecated)]
+            let ok = match (option.option_type, channel) {
+                (v0::CommandOptionType::User, Channel::TextChannel { server, .. }) => {
+                    db.fetch_member(server, s).await.is_ok()
+                }
+                (
+                    v0::CommandOptionType::User,
+                    Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. },
+                ) => recipients.contains(s),
+                (v0::CommandOptionType::Channel, _) => match db.fetch_channel(s).await {
+                    Ok(other) => match channel.server() {
+                        Some(server) => other.server() == Some(server),
+                        None => other.id() == channel.id(),
+                    },
+                    Err(_) => false,
+                },
+                (v0::CommandOptionType::Role, Channel::TextChannel { server, .. }) => db
+                    .fetch_server(server)
+                    .await
+                    .is_ok_and(|server| server.roles.contains_key(s)),
+                (v0::CommandOptionType::String, _) => true,
+                _ => false,
+            };
+
+            if !ok {
+                return Err(format!("option `{}` does not point to anything here", value.name));
+            }
+        }
+    }
+
+    for option in &command.options {
+        if option.required && !seen.contains(option.name.as_str()) {
+            return Err(format!("option `{}` is required", option.name));
+        }
+    }
+
+    Ok(given)
+}
+
+/// # Run Command
+///
+/// Runs a bot's slash command in this channel.
+///
+/// Nothing is posted in the channel. The bot receives a `CommandInvoke`
+/// event on its own connection and may answer with a normal message, a
+/// private reply (`POST /channels/{id}/ephemeral` with the returned
+/// interaction id) or both. (Custom fork.)
+#[openapi(tag = "Bots")]
+#[post("/<target>/commands", data = "<data>")]
+pub async fn invoke_command(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    data: Json<v0::DataInvokeCommand>,
+) -> Result<Json<v0::CommandInvokeResponse>> {
+    let data = data.into_inner();
+    data.validate().map_err(|error| {
+        create_error!(FailedValidation {
+            error: error.to_string()
+        })
+    })?;
+
+    if user.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+
+    let channel = target.as_channel(db).await?;
+    let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
+
+    // The bot must be in this channel and able to see it
+    let bot = db
+        .fetch_bot(&data.bot)
+        .await
+        .map_err(|_| create_error!(UnknownCommand))?;
+    let bot_user = db.fetch_user(&bot.id).await?;
+    if !can_see_channel(db, &channel, &bot_user).await? {
+        return Err(create_error!(UnknownCommand));
+    }
+
+    let command = bot
+        .commands
+        .iter()
+        .find(|c| c.name == data.command)
+        .ok_or_else(|| create_error!(UnknownCommand))?;
+
+    if !may_use(command, &permissions) {
+        return Err(create_error!(MissingPermission {
+            permission: format!("{:?}", command.permissions.unwrap_or_default())
+        }));
+    }
+
+    let options = validate_options(db, &channel, command, data.options)
+        .await
+        .map_err(|error| create_error!(FailedValidation { error }))?;
+
+    if !revolt_presence::is_online(&bot.id).await {
+        return Err(create_error!(BotOffline));
+    }
+
+    let id = Ulid::new().to_string();
+    store_interaction(
+        &id,
+        &StoredInteraction {
+            bot: bot.id.clone(),
+            user: user.id.clone(),
+            channel: channel.id().to_string(),
+            command: command.name.clone(),
+        },
+    )
+    .await?;
+
+    let server = channel.server().map(|s| s.to_string());
+    let member = match &server {
+        Some(server) => db.fetch_member(server, &user.id).await.ok().map(Into::into),
+        None => None,
+    };
+
+    EventV1::CommandInvoke(v0::CommandInvocation {
+        id: id.clone(),
+        command: command.name.clone(),
+        options,
+        channel: channel.id().to_string(),
+        server,
+        user: user
+            .clone()
+            .into_known_static(revolt_presence::is_online(&user.id).await)
+            .await,
+        member,
+    })
+    .p(bot.id.clone())
+    .await;
+
+    Ok(Json(v0::CommandInvokeResponse { id }))
+}
+
+#[cfg(test)]
+mod test {
+    use crate::{
+        rocket,
+        util::test::{PubSubTestHelper, TestHarness},
+    };
+    use redis_kiss::{get_connection, AsyncCommands};
+    use revolt_database::{events::client::EventV1, Member, PartialBot};
+    use revolt_models::v0;
+    use rocket::http::{ContentType, Header, Status};
+    use serde_json::json;
+
+    async fn mark_online(id: &str) {
+        let mut conn = get_connection().await.unwrap().into_inner();
+        conn.sadd::<_, _, ()>(format!("sessions:{id}"), "test").await.unwrap();
+    }
+
+    fn commands() -> Vec<v0::BotCommand> {
+        serde_json::from_value(json!([
+            { "name": "ping", "description": "pong" },
+            { "name": "open", "description": "open a private channel",
+              "options": [
+                { "name": "who", "description": "member", "type": "user", "required": true },
+                { "name": "minutes", "description": "how long", "type": "integer",
+                  "choices": [{ "name": "half an hour", "value": 30 }] }
+              ] },
+            { "name": "admin", "description": "needs ManageChannel", "permissions": 1 }
+        ]))
+        .unwrap()
+    }
+
+    #[rocket::async_test]
+    async fn list_and_invoke() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (_, member_session, member_user) = harness.new_user().await;
+        let (server, channels) = harness.new_server(&user).await;
+        let channel = &channels[0];
+
+        let (mut bot, bot_user) = harness.new_bot(&user).await;
+        bot.update(
+            &harness.db,
+            PartialBot {
+                commands: Some(commands()),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        Member::create(&harness.db, &server, &bot_user, Some(channels.clone()))
+            .await
+            .unwrap();
+        Member::create(&harness.db, &server, &member_user, Some(channels.clone()))
+            .await
+            .unwrap();
+
+        // Owner sees all three, a plain member doesn't see the admin command
+        let response = harness
+            .client
+            .get(format!("/channels/{}/commands", channel.id()))
+            .header(Header::new("x-session-token", session.token.clone()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let list: Vec<v0::ChannelBotCommands> = response.into_json().await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].bot, bot.id);
+        assert_eq!(list[0].commands.len(), 3);
+
+        let response = harness
+            .client
+            .get(format!("/channels/{}/commands", channel.id()))
+            .header(Header::new("x-session-token", member_session.token.clone()))
+            .dispatch()
+            .await;
+        let list: Vec<v0::ChannelBotCommands> = response.into_json().await.unwrap();
+        assert_eq!(list[0].commands.len(), 2);
+
+        // Bot offline
+        let invoke = |token: String, body: serde_json::Value| {
+            let client = &harness.client;
+            let path = format!("/channels/{}/commands", channel.id());
+            async move {
+                client
+                    .post(path)
+                    .header(Header::new("x-session-token", token))
+                    .header(ContentType::JSON)
+                    .body(body.to_string())
+                    .dispatch()
+                    .await
+            }
+        };
+
+        let response = invoke(
+            member_session.token.clone(),
+            json!({ "bot": bot.id, "command": "ping" }),
+        )
+        .await;
+        assert_eq!(response.status(), Status::ServiceUnavailable);
+
+        mark_online(&bot.id).await;
+
+        // Bad options
+        for body in [
+            json!({ "bot": bot.id, "command": "nope" }),
+            json!({ "bot": bot.id, "command": "open" }),
+            json!({ "bot": bot.id, "command": "open", "options": [{ "name": "who", "value": "nobody" }] }),
+            json!({ "bot": bot.id, "command": "open", "options": [
+                { "name": "who", "value": member_user.id }, { "name": "minutes", "value": 45 }] }),
+            json!({ "bot": bot.id, "command": "open", "options": [{ "name": "who", "value": 3 }] }),
+            json!({ "bot": bot.id, "command": "admin" }),
+        ] {
+            let response = invoke(member_session.token.clone(), body.clone()).await;
+            assert_ne!(response.status(), Status::Ok, "{body}");
+        }
+
+        // Good one reaches the bot's private topic, nothing in the channel
+        let mut bot_topic = PubSubTestHelper::new(&format!("{}!", bot.id)).await;
+        let response = invoke(
+            member_session.token.clone(),
+            json!({ "bot": bot.id, "command": "open", "options": [
+                { "name": "who", "value": member_user.id }, { "name": "minutes", "value": 30 }] }),
+        )
+        .await;
+        assert_eq!(response.status(), Status::Ok);
+        let reply: v0::CommandInvokeResponse = response.into_json().await.unwrap();
+
+        let event = bot_topic
+            .wait_for_event(|e| matches!(e, EventV1::CommandInvoke(..)))
+            .await;
+        let EventV1::CommandInvoke(invocation) = event else {
+            unreachable!()
+        };
+        assert_eq!(invocation.id, reply.id);
+        assert_eq!(invocation.command, "open");
+        assert_eq!(invocation.user.id, member_user.id);
+        assert_eq!(invocation.server.as_deref(), Some(server.id.as_str()));
+        assert_eq!(invocation.options[1].value, v0::CommandValue::Integer(30));
+
+        let stored = harness
+            .db
+            .fetch_messages(revolt_database::MessageQuery {
+                filter: revolt_database::MessageFilter {
+                    channel: Some(channel.id().to_string()),
+                    ..Default::default()
+                },
+                limit: Some(10),
+                time_period: revolt_database::MessageTimePeriod::Absolute {
+                    before: None,
+                    after: None,
+                    sort: None,
+                },
+            })
+            .await
+            .unwrap();
+        assert!(stored.is_empty(), "running a command must not post a message");
+
+        // Bots can't run commands
+        let response = harness
+            .client
+            .post(format!("/channels/{}/commands", channel.id()))
+            .header(Header::new("x-bot-token", bot.token.clone()))
+            .header(ContentType::JSON)
+            .body(json!({ "bot": bot.id, "command": "ping" }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::BadRequest);
+    }
+}

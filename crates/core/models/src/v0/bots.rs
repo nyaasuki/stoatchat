@@ -57,6 +57,13 @@ auto_derived!(
             serde(skip_serializing_if = "crate::if_zero_u32", default)
         )]
         pub flags: u32,
+
+        /// Slash commands this bot offers
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        pub commands: Vec<super::BotCommand>,
     }
 
     /// Optional fields on bot object
