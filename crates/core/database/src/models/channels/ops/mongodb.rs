@@ -177,6 +177,43 @@ impl AbstractChannels for MongoDb {
             .map_err(|_| create_database_error!("update_one", "channel"))
     }
 
+    /// Set or remove one member's permission override
+    async fn set_channel_user_permission(
+        &self,
+        channel: &str,
+        user: &str,
+        permissions: Option<OverrideField>,
+    ) -> Result<()> {
+        let path = "user_permissions.".to_owned() + user;
+        let update = match permissions {
+            Some(permissions) => doc! { "$set": { path: permissions } },
+            None => doc! { "$unset": { path: 1_i32 } },
+        };
+
+        self.col::<Document>(COL)
+            .update_one(doc! { "_id": channel }, update)
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", "channel"))
+    }
+
+    /// Remove a user's permission overrides from every channel of a server
+    async fn remove_user_permissions_in_server(
+        &self,
+        server_id: &str,
+        user_id: &str,
+    ) -> Result<()> {
+        let path = "user_permissions.".to_owned() + user_id;
+        self.col::<Document>(COL)
+            .update_many(
+                doc! { "server": server_id, path.clone(): { "$exists": true } },
+                doc! { "$unset": { path: 1_i32 } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", "channel"))
+    }
+
     // Update channel
     async fn update_channel(
         &self,

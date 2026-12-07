@@ -327,6 +327,14 @@ impl Member {
     ) -> Result<()> {
         db.soft_delete_member(&self.id).await?;
 
+        // Custom fork: per-member channel overrides don't outlive membership
+        if let Err(error) = db
+            .remove_user_permissions_in_server(&self.id.server, &self.id.user)
+            .await
+        {
+            log::warn!("failed to clear channel overrides of {}: {error:?}", self.id.user);
+        }
+
         EventV1::ServerMemberLeave {
             id: self.id.server.to_string(),
             user: self.id.user.to_string(),

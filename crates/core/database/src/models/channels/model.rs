@@ -103,6 +103,13 @@ auto_derived!(
                 skip_serializing_if = "HashMap::<String, OverrideField>::is_empty"
             )]
             role_permissions: HashMap<String, OverrideField>,
+            /// Permissions assigned to single members in this channel, keyed by user id
+            /// (custom fork; applied after role permissions)
+            #[serde(
+                default = "HashMap::<String, OverrideField>::new",
+                skip_serializing_if = "HashMap::<String, OverrideField>::is_empty"
+            )]
+            user_permissions: HashMap<String, OverrideField>,
 
             /// Whether this channel is marked as not safe for work
             #[serde(skip_serializing_if = "crate::if_false", default)]
@@ -145,6 +152,8 @@ auto_derived!(
         pub permissions: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub role_permissions: Option<HashMap<String, OverrideField>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub user_permissions: Option<HashMap<String, OverrideField>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub default_permissions: Option<OverrideField>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,6 +211,24 @@ impl Channel {
         };
 
         let id = ulid::Ulid::new().to_string();
+
+        // Custom fork: permissions can be set at creation, so a private
+        // channel is never briefly visible to everyone. Callers check them.
+        let default_permissions: Option<OverrideField> =
+            data.default_permissions.map(Into::into);
+        let role_permissions: HashMap<String, OverrideField> = data
+            .role_permissions
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, v)| (k, v.into()))
+            .collect();
+        let user_permissions: HashMap<String, OverrideField> = data
+            .user_permissions
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, v)| (k, v.into()))
+            .collect();
+
         let channel = match data.channel_type {
             v0::LegacyServerChannelType::Text => Channel::TextChannel {
                 id: id.clone(),
@@ -210,8 +237,9 @@ impl Channel {
                 description: data.description,
                 icon: None,
                 last_message_id: None,
-                default_permissions: None,
-                role_permissions: HashMap::new(),
+                default_permissions,
+                role_permissions: role_permissions.clone(),
+                user_permissions: user_permissions.clone(),
                 nsfw: data.nsfw.unwrap_or(false),
                 voice: data.voice.map(|voice| voice.into()),
                 slowmode: None,
@@ -223,8 +251,9 @@ impl Channel {
                 description: data.description,
                 icon: None,
                 last_message_id: None,
-                default_permissions: None,
-                role_permissions: HashMap::new(),
+                default_permissions,
+                role_permissions: role_permissions.clone(),
+                user_permissions: user_permissions.clone(),
                 nsfw: data.nsfw.unwrap_or(false),
                 voice: Some(data.voice.unwrap_or_default().into()),
                 slowmode: None,
@@ -493,6 +522,52 @@ impl Channel {
         }
     }
 
+    /// Set (`Some`) or remove (`None`) one member's permission override
+    /// on a server channel (custom fork). Publishes `ChannelUpdate` to the
+    /// channel topic; callers must separately tell a member who only now
+    /// gains sight of the channel (they are not subscribed to it yet).
+    pub async fn set_user_permission(
+        &mut self,
+        db: &Database,
+        user_id: &str,
+        permissions: Option<OverrideField>,
+    ) -> Result<()> {
+        match self {
+            Channel::TextChannel {
+                id,
+                user_permissions,
+                ..
+            } => {
+                db.set_channel_user_permission(id, user_id, permissions)
+                    .await?;
+
+                match permissions {
+                    Some(permissions) => {
+                        user_permissions.insert(user_id.to_string(), permissions);
+                    }
+                    None => {
+                        user_permissions.remove(user_id);
+                    }
+                }
+
+                EventV1::ChannelUpdate {
+                    id: id.clone(),
+                    data: PartialChannel {
+                        user_permissions: Some(user_permissions.clone()),
+                        ..Default::default()
+                    }
+                    .into(),
+                    clear: vec![],
+                }
+                .p(id.clone())
+                .await;
+
+                Ok(())
+            }
+            _ => Err(create_error!(InvalidOperation)),
+        }
+    }
+
     /// Update channel data
     pub async fn update(
         &mut self,
@@ -616,6 +691,7 @@ impl Channel {
                 nsfw,
                 default_permissions,
                 role_permissions,
+                user_permissions,
                 voice,
                 ..
             } => {
@@ -637,6 +713,10 @@ impl Channel {
 
                 if let Some(v) = partial.role_permissions {
                     *role_permissions = v;
+                }
+
+                if let Some(v) = partial.user_permissions {
+                    *user_permissions = v;
                 }
 
                 if let Some(v) = partial.default_permissions {
@@ -718,6 +798,7 @@ impl Channel {
                 last_message_id,
                 default_permissions,
                 role_permissions,
+                user_permissions,
                 nsfw,
                 voice,
                 slowmode,
@@ -747,6 +828,10 @@ impl Channel {
 
                 if partial.role_permissions.is_some() {
                     before.role_permissions = Some(role_permissions.clone());
+                };
+
+                if partial.user_permissions.is_some() {
+                    before.user_permissions = Some(user_permissions.clone());
                 };
 
                 if partial.nsfw.is_some() {

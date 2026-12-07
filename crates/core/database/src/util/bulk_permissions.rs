@@ -188,7 +188,7 @@ async fn calculate_members_permissions<'a>(
 ) -> HashMap<String, PermissionValue> {
     let mut resp = HashMap::new();
 
-    let (_, channel_role_permissions, channel_default_permissions) = match query
+    let (_, channel_role_permissions, channel_user_permissions, channel_default_permissions) = match query
         .channel
         .as_ref()
         .expect("A channel must be assigned to calculate channel permissions")
@@ -197,9 +197,10 @@ async fn calculate_members_permissions<'a>(
         Channel::TextChannel {
             id,
             role_permissions,
+            user_permissions,
             default_permissions,
             ..
-        } => (id, role_permissions, default_permissions),
+        } => (id, role_permissions, user_permissions, default_permissions),
         _ => panic!("Calculation of member permissions must be done on a server channel"),
     };
 
@@ -320,6 +321,11 @@ async fn calculate_members_permissions<'a>(
 
         for role_override in overrides {
             permission.apply(role_override)
+        }
+
+        // Custom fork: this member's own override comes last
+        if let Some(user_override) = channel_user_permissions.get(&user.id) {
+            permission.apply((*user_override).into());
         }
 
         if member.in_timeout() {
