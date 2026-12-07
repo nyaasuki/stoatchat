@@ -1,7 +1,7 @@
 # Stoat (chat2.nyaasuki.com)
 
 > Self-hosted Stoat chat instance. Bots connect over WebSocket and act through a REST API.
-> This instance adds slash commands and private ("only you can see") bot replies on top of upstream Stoat.
+> This instance adds slash commands, private ("only you can see") bot replies and per-member channel permissions on top of upstream Stoat.
 
-- [Bot API reference for agents](https://chat2.nyaasuki.com/developers/llm.md): auth, WebSocket events, REST routes, slash commands, private replies, errors, permissions, rate limits, a minimal bot
+- [Bot API reference for agents](https://chat2.nyaasuki.com/developers/llm.md): auth, WebSocket events, REST routes, slash commands, private replies, private channels (per-member channel permissions), errors, permissions, rate limits, a minimal bot
 - [Human tutorial (Chinese)](https://chat2.nyaasuki.com/developers/): step-by-step guide with a complete example

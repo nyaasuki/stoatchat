@@ -157,6 +157,15 @@
 - 官方网页端不认识这两个新事件，会忽略；在网页端敲 `/…` 仍当普通消息发出。
 - 完整说明见 `developers/`（线上 https://chat2.nyaasuki.com/developers/ ，给 agent 的纯文本 `/developers/llm.md`）。改接口时一起改这两份文档。
 
+## 按成员的频道权限（私密频道）
+
+- 服务器频道多了 `user_permissions`（用户 ID → allow/deny），和 Discord 的成员权限覆盖一样，**在频道身份组覆盖之后最后生效**；单个计算和批量计算（`bulk_permissions`）都算上了。
+- `PUT /channels/{id}/permissions/users/{user}`、`DELETE` 同路径：要「管理权限」；只能给出 / 禁止自己有的权限（删除也按这个规则）；不检查身份组排名；对象必须是本服务器成员；非服主不能把自己挡在外面。改完同步语音权限，审计日志记成频道编辑。
+- 新看得见频道的成员不在频道话题里，所以额外往他的私有话题发一次 `ChannelUpdate`，events 会把它转成 `ChannelCreate`。
+- `POST /servers/{id}/channels` 可直接带 `default_permissions`、`role_permissions`、`user_permissions`（要「管理权限」，规则同上，身份组要排在自己下面，建完自己必须看得见，各最多 100 条），频道一出现就是私密的。events 不再把 `ChannelCreate` 发给看不见这个频道的连接（上游会发）。
+- 成员退出、被踢、被封禁时删掉他在这个服务器所有频道上的覆盖。
+- 上游怪癖仍在：服务器身份组自身权限里显式「允许查看频道」会穿透频道默认禁止，见文档。
+
 ## 3. 镜像构建
 
 `.github/workflows/fork-images.yml` 在推送到 `custom`、打 `fork-v*` tag 或手动触发时，用 GitHub 自带机器构建 amd64 镜像：

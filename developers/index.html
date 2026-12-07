@@ -96,7 +96,8 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line);
     <li><a href="#messages">4. 收消息、发消息</a></li>
     <li><a href="#commands">5. 斜杠命令</a></li>
     <li><a href="#ephemeral">6. 仅你可见的回复</a></li>
-    <li><a href="#example">7. 完整示例</a></li>
+    <li><a href="#private">7. 私密频道</a></li>
+    <li><a href="#example">8. 完整示例</a></li>
     <li><a href="#routes">常用接口速查</a></li>
     <li><a href="#errors">出错了怎么办</a></li>
     <li><a href="#limits">限流和安全</a></li>
@@ -106,9 +107,9 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line);
 
 <main>
 <h1>在 Stoat 上写一个机器人</h1>
-<p class="lead">这份教程讲怎么给 chat2.nyaasuki.com 写机器人：从创建账号、连上服务器，到收发消息、做 <code>/</code> 斜杠命令和「仅你可见」的回复。跟着做完大概半小时。</p>
+<p class="lead">这份教程讲怎么给 chat2.nyaasuki.com 写机器人：从创建账号、连上服务器，到收发消息、做 <code>/</code> 斜杠命令、「仅你可见」的回复和私密频道。跟着做完大概半小时。</p>
 
-<div class="new">标着 <span class="tag">本站</span> 的功能是我们这台服务器自己加的（斜杠命令、私密回复等），官方 Stoat / Revolt 没有，现成的机器人框架也不认识，要按这里写的接口直接调用。</div>
+<div class="new">标着 <span class="tag">本站</span> 的功能是我们这台服务器自己加的（斜杠命令、私密回复、按成员的频道权限等），官方 Stoat / Revolt 没有，现成的机器人框架也不认识，要按这里写的接口直接调用。</div>
 
 <h2 id="before"><span class="n">0</span>开始之前</h2>
 <ul>
@@ -256,7 +257,39 @@ Content-Type: application/json
   <li>只有我们的桌面客户端（0.2.5 起）会显示，网页端不显示。</li>
 </ul>
 
-<h2 id="example"><span class="n">7</span>完整示例</h2>
+<h2 id="private"><span class="n">7</span>私密频道<span class="tag">本站</span></h2>
+<p>机器人可以开一个<b>只有指定几个人能看见</b>的文字或语音频道，用完再关掉。靠的是「按成员的频道权限」：除了给身份组设权限，现在也能给某一个成员单独设，而且它<b>最后生效</b>，比身份组的设置优先。</p>
+<p>做法是建频道时一次带上权限：所有人都不能「查看频道」，再给机器人自己和要邀请的人单独打开。这样频道从出现的那一刻起就是私密的，别人连一瞬间都看不到。</p>
+<pre><code>POST https://chat2.nyaasuki.com/api/servers/{服务器ID}/channels
+
+{
+  "type": "Text",                                         // 语音频道写 "Voice"
+  "name": "私密-小组",
+  "default_permissions": { "allow": 0, "deny": 1048576 }, // 1048576 就是「查看频道」
+  "user_permissions": {
+    "机器人自己的ID": { "allow": 1048576, "deny": 0 },      // 一定要带上自己，不然会被拒绝
+    "用户A的ID":      { "allow": 1048576, "deny": 0 },
+    "用户B的ID":      { "allow": 1048576, "deny": 0 }
+  }
+}</code></pre>
+<div class="table"><table>
+  <tr><th>想做什么</th><th>接口</th></tr>
+  <tr><td>中途拉人进来</td><td><code>PUT /channels/{频道}/permissions/users/{用户}</code>，内容 <code>{"permissions":{"allow":1048576,"deny":0}}</code></td></tr>
+  <tr><td>把人移出去</td><td><code>DELETE /channels/{频道}/permissions/users/{用户}</code></td></tr>
+  <tr><td>关掉频道</td><td><code>DELETE /channels/{频道}</code></td></tr>
+</table></div>
+<p>规则和 Discord 一样：</p>
+<ul>
+  <li>机器人要有「管理频道」和「管理权限」两个权限。</li>
+  <li><b>只能给出自己有的权限</b>。比如机器人自己没有「视频」权限，就不能给别人打开视频。</li>
+  <li>不能把自己挡在外面：设置完以后自己还必须能看见这个频道。</li>
+  <li>只能给本服务器的成员设。成员退出、被踢或被封禁时，他的这些设置会自动删掉。</li>
+  <li>改完马上生效：被拉进来的人频道列表里立刻出现这个频道，被移出的人立刻消失；正在语音里的人权限也会跟着变。</li>
+</ul>
+<div class="warn"><b>一个要注意的地方：</b>如果服务器里有身份组在自己的权限里明确勾了「允许查看频道」，带这个身份组的人仍然能看见私密频道（这是官方的计算顺序）。新建的身份组默认不会这样。真遇到了，建频道时在 <code>role_permissions</code> 里把这个身份组的「查看频道」设成禁止，前提是机器人的身份组排在它上面。</div>
+<p><b>自动关闭</b>（比如 1 小时后、没人说话 30 分钟、语音频道没人了）由机器人自己来做：它能收到消息和进出语音的事件，到时间调删除频道的接口就行。记得把到期时间存到文件里，机器人重启后先检查一遍，免得漏关。</p>
+
+<h2 id="example"><span class="n">8</span>完整示例</h2>
 <p>把下面的代码存成 <code>bot.mjs</code>，然后运行 <code>BOT_TOKEN=你的令牌 node bot.mjs</code>（Windows PowerShell：<code>$env:BOT_TOKEN="你的令牌"; node bot.mjs</code>）。它会：登记 <code>/ping</code> 和 <code>/抽签</code> 两个命令；有人发 <code>!ping</code> 就回 pong；有人用命令就回复。</p>
 <pre><code>const TOKEN = process.env.BOT_TOKEN;
 const API = "https://chat2.nyaasuki.com/api";
@@ -363,6 +396,8 @@ connect();</code></pre>
   <tr><td>删频道</td><td><code>DELETE /channels/{频道}</code></td><td>管理频道</td></tr>
   <tr><td>改频道默认权限</td><td><code>PUT /channels/{频道}/permissions/default</code></td><td>管理权限</td></tr>
   <tr><td>改某个身份组在频道的权限</td><td><code>PUT /channels/{频道}/permissions/{身份组}</code></td><td>管理权限</td></tr>
+  <tr><td>改某个成员在频道的权限 <span class="tag">本站</span></td><td><code>PUT /channels/{频道}/permissions/users/{用户}</code></td><td>管理权限</td></tr>
+  <tr><td>删掉某个成员的频道权限 <span class="tag">本站</span></td><td><code>DELETE /channels/{频道}/permissions/users/{用户}</code></td><td>管理权限</td></tr>
   <tr><td>登记命令 <span class="tag">本站</span></td><td><code>PUT /bots/{机器人}/commands</code></td><td></td></tr>
   <tr><td>私密回复 <span class="tag">本站</span></td><td><code>POST /channels/{频道}/ephemeral</code></td><td>查看频道、发送消息</td></tr>
 </table></div>
@@ -373,6 +408,8 @@ connect();</code></pre>
   <tr><th>type</th><th>意思</th><th>怎么办</th></tr>
   <tr><td><code>InvalidSession</code></td><td>令牌不对</td><td>检查令牌，是不是被重置了</td></tr>
   <tr><td><code>MissingPermission</code></td><td>机器人（或用命令的人）缺权限，<code>permission</code> 字段写了缺哪个，比如 <code>"ManageChannel"</code></td><td>去服务器设置给机器人的身份组加上</td></tr>
+  <tr><td><code>CannotGiveMissingPermissions</code></td><td>想给出自己没有的权限</td><td>只给机器人自己有的权限</td></tr>
+  <tr><td><code>CannotRemoveOwnChannelView</code></td><td>这样改完自己就看不到频道了</td><td>把机器人自己也加进可见名单</td></tr>
   <tr><td><code>FailedValidation</code></td><td>发的内容格式不对</td><td>看 <code>error</code> 字段</td></tr>
   <tr><td><code>NotFound</code> / <code>UnknownChannel</code></td><td>东西不存在，或者机器人看不到</td><td></td></tr>
   <tr><td><code>EmptyMessage</code> / <code>PayloadTooLarge</code></td><td>消息是空的 / 太长：上限 2000 <b>字节</b>（UTF-8），中文一个字占 3 字节，大约 666 个汉字</td><td></td></tr>
