@@ -98,11 +98,26 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
         if let Some(value) = self.cached_mutual_connection {
             value
         } else if let Some(user) = &self.user {
-            let value = self
-                .perspective
-                .has_mutual_connection(self.database, &user.id)
+            // Custom (nyaasuki): check shared servers first, so the common case
+            // also answers have_mutual_server_or_group without a second query
+            let shares_server = self
+                .database
+                .fetch_mutual_server_ids(&self.perspective.id, &user.id)
                 .await
+                .map(|ids| !ids.is_empty())
                 .unwrap_or_default();
+
+            let value = if shares_server {
+                self.cached_mutual_server_or_group = Some(true);
+                true
+            } else {
+                // same as User::has_mutual_connection, minus the server lookup done above
+                self.database
+                    .fetch_mutual_channel_ids(&self.perspective.id, &user.id)
+                    .await
+                    .map(|ids| !ids.is_empty())
+                    .unwrap_or_default()
+            };
 
             self.cached_mutual_connection = Some(value);
             value
