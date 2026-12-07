@@ -44,6 +44,20 @@ pub trait AbstractChannels: Sync + Send {
         permissions: OverrideField,
     ) -> Result<()>;
 
+    /// Set (`Some`) or remove (`None`) one member's permission override
+    /// in a server channel (custom fork)
+    async fn set_channel_user_permission(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        permissions: Option<OverrideField>,
+    ) -> Result<()>;
+
+    /// Remove a user's permission overrides from every channel of a server
+    /// (custom fork; used when they leave, are kicked or banned)
+    async fn remove_user_permissions_in_server(&self, server_id: &str, user_id: &str)
+        -> Result<()>;
+
     // Update channel
     async fn update_channel(
         &self,

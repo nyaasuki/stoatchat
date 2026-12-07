@@ -102,6 +102,57 @@ impl AbstractChannels for ReferenceDb {
             Err(create_error!(InvalidOperation))
         }
     }
+    /// Set or remove one member's permission override
+    async fn set_channel_user_permission(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        permissions: Option<OverrideField>,
+    ) -> Result<()> {
+        let mut channels = self.channels.lock().await;
+
+        match channels.get_mut(channel_id) {
+            Some(Channel::TextChannel {
+                user_permissions, ..
+            }) => {
+                match permissions {
+                    Some(permissions) => {
+                        user_permissions.insert(String::from(user_id), permissions);
+                    }
+                    None => {
+                        user_permissions.remove(user_id);
+                    }
+                }
+
+                Ok(())
+            }
+            _ => Err(create_error!(NotFound)),
+        }
+    }
+
+    /// Remove a user's permission overrides from every channel of a server
+    async fn remove_user_permissions_in_server(
+        &self,
+        server_id: &str,
+        user_id: &str,
+    ) -> Result<()> {
+        let mut channels = self.channels.lock().await;
+        for channel in channels.values_mut() {
+            if let Channel::TextChannel {
+                server,
+                user_permissions,
+                ..
+            } = channel
+            {
+                if server == server_id {
+                    user_permissions.remove(user_id);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     /// Insert channel role permissions
     async fn set_channel_role_permission(
         &self,

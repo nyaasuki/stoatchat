@@ -127,6 +127,10 @@ pub async fn calculate_channel_permissions<P: PermissionQuery>(query: &mut P) ->
                     permissions.apply(role_override);
                 }
 
+                if let Some(user_override) = query.get_our_channel_user_override().await {
+                    permissions.apply(user_override);
+                }
+
                 if !query.do_we_have_publish_overwrites().await {
                     permissions.revoke(ChannelPermission::Speak as u64);
                     permissions.revoke(ChannelPermission::Video as u64);

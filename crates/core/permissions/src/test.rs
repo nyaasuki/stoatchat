@@ -80,6 +80,10 @@ async fn validate_user_permissions() {
             unreachable!()
         }
 
+        async fn get_our_channel_user_override(&mut self) -> Option<Override> {
+            None
+        }
+
         async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
             unreachable!()
         }
@@ -178,6 +182,10 @@ async fn validate_group_permissions() {
                 allow: ChannelPermission::SendMessage as u64,
                 deny: 0,
             }
+        }
+
+        async fn get_our_channel_user_override(&mut self) -> Option<Override> {
+            None
         }
 
         async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
@@ -289,6 +297,10 @@ async fn validate_server_permissions() {
             }
         }
 
+        async fn get_our_channel_user_override(&mut self) -> Option<Override> {
+            None
+        }
+
         async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
             vec![Override {
                 allow: 0,
@@ -384,6 +396,10 @@ async fn validate_timed_out_member() {
 
         async fn get_default_channel_permissions(&mut self) -> Override {
             Override { allow: 0, deny: 0 }
+        }
+
+        async fn get_our_channel_user_override(&mut self) -> Option<Override> {
+            None
         }
 
         async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
@@ -494,6 +510,10 @@ async fn validate_channel_default_below_server_roles() {
                 allow: 0,
                 deny: ChannelPermission::SendMessage as u64,
             }
+        }
+
+        async fn get_our_channel_user_override(&mut self) -> Option<Override> {
+            None
         }
 
         async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {

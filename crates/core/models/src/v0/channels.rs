@@ -101,6 +101,16 @@ auto_derived!(
                 )
             )]
             role_permissions: HashMap<String, OverrideField>,
+            /// Permissions assigned to single members in this channel, keyed by user id
+            /// (custom fork; applied after role permissions)
+            #[cfg_attr(
+                feature = "serde",
+                serde(
+                    default = "HashMap::<String, OverrideField>::new",
+                    skip_serializing_if = "HashMap::<String, OverrideField>::is_empty"
+                )
+            )]
+            user_permissions: HashMap<String, OverrideField>,
 
             /// Whether this channel is marked as not safe for work
             #[cfg_attr(
@@ -148,6 +158,8 @@ auto_derived!(
         pub permissions: Option<i64>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub role_permissions: Option<HashMap<String, OverrideField>>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub user_permissions: Option<HashMap<String, OverrideField>>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub default_permissions: Option<OverrideField>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
@@ -259,6 +271,18 @@ auto_derived!(
         /// Voice Information for when this channel is also a voice channel
         #[serde(skip_serializing_if = "Option::is_none")]
         pub voice: Option<VoiceInformation>,
+        /// Default permissions for everyone in the new channel (custom fork).
+        /// Any of the three permission fields needs ManagePermissions; you can
+        /// only allow or deny permissions you have, and you must still be able
+        /// to see the channel afterwards.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub default_permissions: Option<Override>,
+        /// Permissions per role id (custom fork); roles must rank below yours
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub role_permissions: Option<HashMap<String, Override>>,
+        /// Permissions per member user id (custom fork)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub user_permissions: Option<HashMap<String, Override>>,
     }
 
     /// New default permissions

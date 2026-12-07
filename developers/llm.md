@@ -111,6 +111,7 @@ Member: `_id: {"server": "<id>", "user": "<id>"}`, `joined_at`, `nickname?`,
 Channel (`channel_type` discriminates):
 - `TextChannel`: `_id`, `server`, `name`, `description?`, `default_permissions?`
   (`{"a": allow, "d": deny}`), `role_permissions?` (`{role id: {"a","d"}}`),
+  `user_permissions?` **[custom]** (`{user id: {"a","d"}}`, per-member overrides),
   `voice?` (`{"max_users"?}` — present means the channel has voice), `nsfw?`.
 - `DirectMessage`: `_id`, `recipients: [2 ids]`, `active`.
 - `Group`: `_id`, `name`, `owner`, `recipients`, `permissions?`.
@@ -138,11 +139,13 @@ bytes** (content + embed descriptions together) — about 666 Chinese characters
 | Fetch one member | `GET /servers/{server}/members/{user}` | | member |
 | Fetch user | `GET /users/{user}` | | |
 | Open DM | `GET /users/{user}/dm` | → DirectMessage channel | |
-| Create channel | `POST /servers/{server}/channels` | `{"type": "Text"｜"Voice", "name": 1–32, "description"?, "nsfw"?}` | ManageChannel |
+| Create channel | `POST /servers/{server}/channels` | `{"type": "Text"｜"Voice", "name": 1–32, "description"?, "nsfw"?, "default_permissions"?, "role_permissions"?, "user_permissions"?}` — the three permission fields are **[custom]**, see §8 | ManageChannel (+ManagePermissions when setting permissions) |
 | Edit channel | `PATCH /channels/{channel}` | `{"name"?, "description"?, "nsfw"?}` | ManageChannel |
 | Delete channel | `DELETE /channels/{channel}` | | ManageChannel |
 | Default channel permissions | `PUT /channels/{channel}/permissions/default` | `{"permissions": {"allow": n, "deny": n}}` | ManagePermissions |
 | Role channel permissions | `PUT /channels/{channel}/permissions/{role}` | `{"permissions": {"allow": n, "deny": n}}` | ManagePermissions, role ranked below yours |
+| Member channel permissions **[custom]** | `PUT /channels/{channel}/permissions/users/{user}` | `{"permissions": {"allow": n, "deny": n}}` | ManagePermissions, see §8 |
+| Remove member channel permissions **[custom]** | `DELETE /channels/{channel}/permissions/users/{user}` | | ManagePermissions |
 
 SendableEmbed: `{"title"?, "description"?, "url"?, "icon_url"?, "colour"?: CSS colour, "media"?: file id}`.
 Max 5 embeds per message.
@@ -184,7 +187,7 @@ whole list; `{"commands": []}` removes all. Returns the stored list.
           ]
         }
       ],
-      "permissions": 1                    // optional channel permission bits the caller must have (§9); hidden otherwise; only known bits
+      "permissions": 1                    // optional channel permission bits the caller must have (§10); hidden otherwise; only known bits
     }
   ]
 }
@@ -217,7 +220,7 @@ is a member of the server / recipient of the DM, a `channel` value is in the
 same server **and the caller can see it**, a `role` value exists in the
 server); the bot is online (has a WebSocket open). Response
 `{"id": "<interaction id>"}`. Rate limit and slowmode: invoking shares the
-"send message" bucket (§10); slowmode is not applied.
+"send message" bucket (§11); slowmode is not applied.
 
 **What the server does not check:** whether the caller may *do* the thing with
 the member / channel / role they named (e.g. kick that member, close that
@@ -269,7 +272,7 @@ per bot, or deduplicate by interaction `id`.
 Needs ViewChannel + SendMessage (+ SendEmbeds when used) in that channel. Same
 length limits as a normal message. No `masquerade`: private messages always
 show the bot's real name and avatar. Rate limit: shares the "send message"
-bucket (§10). Returns:
+bucket (§11). Returns:
 
 ```jsonc
 { "message": Message, "interaction": "01J…"?, "command": "私密频道"? }
@@ -283,7 +286,71 @@ to or reacted to, and it is gone after the user reloads. Without
 "this channel closes in 5 minutes") to anyone who can see the channel. The
 server logs every private message (bot, user, channel, no content).
 
-## 8. Errors
+## 8. Private channels and per-member permissions **[custom]**
+
+A server text or voice channel can carry permission overrides for single
+members (`user_permissions`, like Discord member overwrites). They apply
+**last**, after the channel's role overrides, so a member override beats
+everything else (the server owner and privileged accounts still have all
+permissions).
+
+Rules for `PUT /channels/{channel}/permissions/users/{user}`, `DELETE …` and
+for permissions given when creating a channel:
+- the caller needs ManagePermissions (server-level when creating,
+  channel-level otherwise);
+- the caller can only allow bits they have themselves; removing an
+  override moves its bits back to neutral and follows the same rule
+  (`403 CannotGiveMissingPermissions`);
+- allows have no rank check (a bot can let anyone in), but a non-owner may
+  only **add deny bits** for themselves or members ranked below them
+  (`403 NotElevated`); role overrides given at creation also need the role
+  ranked below the caller (`NotElevated`);
+- `PUT` and creating need the user to be a current member of the server
+  (`404 NotFound` / `UnknownUser`); `DELETE` doesn't, so leftovers can be
+  cleared, and deleting a missing entry succeeds without changing anything;
+- a non-owner can't take away their own ViewChannel
+  (`CannotRemoveOwnChannelView`), so a bot creating a private channel must
+  give itself ViewChannel;
+- at most 100 member entries per channel (`400 FailedValidation`), and at
+  most 100 role and 100 member entries when creating.
+
+Changes take effect immediately: the channel appears (`ChannelCreate`) or
+disappears (`ChannelDelete`) on the affected member's connections, voice
+permissions of people already in the call are re-synced (a member who loses
+ViewChannel or Connect is taken out of the call), and the change is
+audit-logged as a channel edit. When a member leaves, is kicked or banned,
+their overrides in that server are deleted.
+
+Recipe — a channel only some members (and the bot) can see:
+
+```jsonc
+// POST /servers/{server}/channels
+{
+  "type": "Text",                                         // or "Voice"
+  "name": "私密-小组",
+  "default_permissions": { "allow": 0, "deny": 1048576 }, // everyone: no ViewChannel (1<<20)
+  "user_permissions": {
+    "<bot id>":  { "allow": 1048576, "deny": 0 },         // the bot keeps access
+    "<user id>": { "allow": 1048576, "deny": 0 }          // each invited member
+  }
+}
+```
+
+Add someone later: `PUT /channels/{id}/permissions/users/{user}`
+`{"permissions": {"allow": 1048576, "deny": 0}}`. Remove them: `DELETE` the
+same path. Close the channel: `DELETE /channels/{id}` (needs ManageChannel).
+
+Because of the upstream order (§10), a server role whose own permissions
+explicitly *allow* ViewChannel still sees the channel. Roles don't do that by
+default; if a server has such a role, add it to `role_permissions` with
+`{"allow": 0, "deny": 1048576}` (the bot's role must rank above it).
+
+Auto-closing (after a time, when idle, when a voice channel empties) is the
+bot's job: it receives `Message`, `VoiceChannelJoin` and `VoiceChannelLeave`
+events and can delete the channel. Persist deadlines and re-check them on
+start-up so a restart doesn't leave channels open.
+
+## 9. Errors
 
 Errors are JSON: `{"type": "<ErrorType>", …extra fields, "location"?}`.
 
@@ -295,14 +362,16 @@ Errors are JSON: `{"type": "<ErrorType>", …extra fields, "location"?}`.
 | 400 | `InvalidOperation`, `InvalidProperty` | e.g. ephemeral without user, embed media in ephemeral |
 | 401 | `InvalidSession` | bad or reset token |
 | 403 | `MissingPermission` (`permission`) | the bot (or caller) lacks a channel permission; `permission` is its name, e.g. `"ManageChannel"` |
-| 403 | `NotElevated` | role ranked too high |
+| 403 | `NotElevated` | role ranked too high, or adding a deny for a member not ranked below you |
+| 403 | `CannotGiveMissingPermissions` | tried to allow / deny a permission you don't have |
+| 403 | `CannotRemoveOwnChannelView` | the change would hide the channel from you |
 | 404 | `NotFound`, `UnknownChannel`, `UnknownUser` | |
 | 404 | `UnknownCommand` **[custom]** | no such bot / command here |
 | 404 | `UnknownInteraction` **[custom]** | interaction expired (15 min), not this bot's, or another channel |
-| 429 | body `{"retry_after": <ms>}` | rate limited, see §10 |
+| 429 | body `{"retry_after": <ms>}` | rate limited, see §11 |
 | 503 | `BotOffline` **[custom]** | the bot has no WebSocket connection |
 
-## 9. Permission bits (channel)
+## 10. Permission bits (channel)
 
 Permission values are 64-bit integers; send them as JSON numbers.
 
@@ -332,12 +401,13 @@ Permission values are 64-bit integers; send them as JSON numbers.
 How a member's channel permissions are computed (upstream order): server
 default permissions → channel `default_permissions` → each of the member's
 server roles (by rank) → channel
-`role_permissions` for those roles. Server owner has everything. Quirk: a
-server role that explicitly *allows* ViewChannel overrides a channel default
-that denies it; deny it in the channel's role permissions too if you need a
-hidden channel.
+`role_permissions` for those roles → the member's own `user_permissions`
+entry **[custom]**. Without ViewChannel the result is no permissions at all;
+a timeout restricts it further. Server owner has everything. Quirk: a server
+role that explicitly *allows* ViewChannel overrides a channel default that
+denies it (see §8).
 
-## 10. Rate limits
+## 11. Rate limits
 
 Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining`,
 `X-RateLimit-Reset-After` (ms) and `X-RateLimit-Bucket`. On 429 wait
@@ -346,7 +416,7 @@ messages, running commands and private replies share one bucket, 7 per 7 s per
 user and channel; other channel routes 15 per 10 s; `/bots` routes 10 per 10 s. Slowmode applies
 to bots unless they have BypassSlowmode.
 
-## 11. Minimal bot (Node.js 22+, no dependencies)
+## 12. Minimal bot (Node.js 22+, no dependencies)
 
 ```js
 const TOKEN = process.env.BOT_TOKEN;

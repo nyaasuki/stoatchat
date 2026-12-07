@@ -136,6 +136,7 @@ impl TestHarness {
                 description: None,
                 nsfw: Some(false),
                 voice: None,
+                ..Default::default()
             },
             true,
         )

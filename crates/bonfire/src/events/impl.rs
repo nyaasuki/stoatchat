@@ -519,8 +519,18 @@ impl State {
         match event {
             EventV1::ChannelCreate(channel) => {
                 let id = channel.id().to_string();
+                let channel: Channel = channel.clone().into();
+
+                // Custom fork: a server channel can be created already hidden
+                // from some members (default / role / user permissions), so
+                // don't announce it to sessions that can't see it. A later
+                // server recalculation picks it up if that changes.
+                if channel.server().is_some() && !self.cache.can_view_channel(db, &channel).await {
+                    return false;
+                }
+
                 self.insert_subscription(id.clone()).await;
-                self.cache.channels.insert(id, channel.clone().into());
+                self.cache.channels.insert(id, channel);
             }
             EventV1::ChannelUpdate {
                 id, data, clear, ..
