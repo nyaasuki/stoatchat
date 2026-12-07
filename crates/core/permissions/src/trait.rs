@@ -22,6 +22,11 @@ pub trait PermissionQuery {
     /// Do we have a mutual connection with the currently selected user?
     async fn have_mutual_connection(&mut self) -> bool;
 
+    /// Custom (nyaasuki): do we share a server or a group with the currently
+    /// selected user? Unlike `have_mutual_connection`, an existing DM channel
+    /// does not count, so leaving the last shared server ends the right to DM.
+    async fn have_mutual_server_or_group(&mut self) -> bool;
+
     // * For calculating server permission
 
     /// Is our perspective user the server's owner?

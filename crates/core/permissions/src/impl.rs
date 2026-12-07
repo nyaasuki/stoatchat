@@ -26,8 +26,16 @@ pub async fn calculate_user_permissions<P: PermissionQuery>(query: &mut P) -> Pe
         permissions = UserPermission::Access as u64 + UserPermission::ViewProfile as u64;
     };
 
-    if query.have_mutual_connection().await && (query.are_we_a_bot().await || query.user_is_bot().await) {
-        permissions += UserPermission::SendMessage as u64;
+    if query.have_mutual_connection().await {
+        // Custom (nyaasuki): besides bots, anyone who shares a server or group
+        // with the user may message them. An old DM channel alone is not enough,
+        // and blocks still win (handled above).
+        if query.are_we_a_bot().await
+            || query.user_is_bot().await
+            || query.have_mutual_server_or_group().await
+        {
+            permissions += UserPermission::SendMessage as u64;
+        }
     };
 
     permissions.into()

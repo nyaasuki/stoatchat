@@ -1,7 +1,7 @@
 use crate::{
     calculate_channel_permissions, calculate_user_permissions, ChannelPermission, ChannelType,
     Override, PermissionQuery, RelationshipStatus, DEFAULT_PERMISSION_DIRECT_MESSAGE,
-    DEFAULT_PERMISSION_SERVER, DEFAULT_PERMISSION_VIEW_ONLY,
+    DEFAULT_PERMISSION_SERVER, DEFAULT_PERMISSION_VIEW_ONLY, UserPermission,
 };
 
 #[tokio::test]
@@ -41,6 +41,10 @@ async fn validate_user_permissions() {
         }
 
         async fn have_mutual_connection(&mut self) -> bool {
+            false
+        }
+
+        async fn have_mutual_server_or_group(&mut self) -> bool {
             false
         }
 
@@ -142,6 +146,10 @@ async fn validate_group_permissions() {
         }
 
         async fn have_mutual_connection(&mut self) -> bool {
+            unreachable!()
+        }
+
+        async fn have_mutual_server_or_group(&mut self) -> bool {
             unreachable!()
         }
 
@@ -250,6 +258,10 @@ async fn validate_server_permissions() {
         }
 
         async fn have_mutual_connection(&mut self) -> bool {
+            unreachable!()
+        }
+
+        async fn have_mutual_server_or_group(&mut self) -> bool {
             unreachable!()
         }
 
@@ -362,6 +374,10 @@ async fn validate_timed_out_member() {
             unreachable!()
         }
 
+        async fn have_mutual_server_or_group(&mut self) -> bool {
+            unreachable!()
+        }
+
         async fn are_we_server_owner(&mut self) -> bool {
             false
         }
@@ -470,6 +486,10 @@ async fn validate_channel_default_below_server_roles() {
             unreachable!()
         }
 
+        async fn have_mutual_server_or_group(&mut self) -> bool {
+            unreachable!()
+        }
+
         async fn are_we_server_owner(&mut self) -> bool {
             false
         }
@@ -538,3 +558,129 @@ async fn validate_channel_default_below_server_roles() {
     }
 }
 
+
+#[tokio::test]
+async fn validate_mutual_user_permissions() {
+    /// Custom (nyaasuki): sharing a server or group is enough to send a DM,
+    /// but a block on either side still takes it away.
+    struct Scenario {
+        relationship: Option<RelationshipStatus>,
+        /// Share a server or group
+        mutual: bool,
+        /// Only share a DM channel (left the shared server, unfriended)
+        dm_only: bool,
+    }
+
+    async fn can_message(relationship: RelationshipStatus, mutual: bool) -> bool {
+        check(relationship, mutual, false).await
+    }
+
+    async fn check(relationship: RelationshipStatus, mutual: bool, dm_only: bool) -> bool {
+        let mut query = Scenario {
+            relationship: Some(relationship),
+            mutual,
+            dm_only,
+        };
+        calculate_user_permissions(&mut query)
+            .await
+            .has_user_permission(UserPermission::SendMessage)
+    }
+
+    assert!(can_message(RelationshipStatus::None, true).await);
+    assert!(can_message(RelationshipStatus::Outgoing, true).await);
+    assert!(can_message(RelationshipStatus::Incoming, true).await);
+    assert!(can_message(RelationshipStatus::Friend, false).await);
+    assert!(!can_message(RelationshipStatus::None, false).await);
+    assert!(!can_message(RelationshipStatus::Outgoing, false).await);
+    assert!(!can_message(RelationshipStatus::Blocked, true).await);
+    assert!(!can_message(RelationshipStatus::BlockedOther, true).await);
+    // An old DM channel alone is not enough
+    assert!(!check(RelationshipStatus::None, false, true).await);
+
+    #[async_trait]
+    impl PermissionQuery for Scenario {
+        async fn are_we_privileged(&mut self) -> bool {
+            false
+        }
+
+        async fn are_we_a_bot(&mut self) -> bool {
+            false
+        }
+
+        async fn are_the_users_same(&mut self) -> bool {
+            false
+        }
+
+        async fn user_relationship(&mut self) -> RelationshipStatus {
+            self.relationship.take().unwrap_or(RelationshipStatus::None)
+        }
+
+        async fn user_is_bot(&mut self) -> bool {
+            false
+        }
+
+        async fn have_mutual_connection(&mut self) -> bool {
+            self.mutual || self.dm_only
+        }
+
+        async fn have_mutual_server_or_group(&mut self) -> bool {
+            self.mutual
+        }
+
+        async fn are_we_server_owner(&mut self) -> bool {
+            unreachable!()
+        }
+
+        async fn are_we_a_member(&mut self) -> bool {
+            unreachable!()
+        }
+
+        async fn get_default_server_permissions(&mut self) -> u64 {
+            unreachable!()
+        }
+
+        async fn get_our_server_role_overrides(&mut self) -> Vec<Override> {
+            unreachable!()
+        }
+
+        async fn are_we_timed_out(&mut self) -> bool {
+            unreachable!()
+        }
+
+        async fn do_we_have_publish_overwrites(&mut self) -> bool {
+            unreachable!()
+        }
+
+        async fn do_we_have_receive_overwrites(&mut self) -> bool {
+            unreachable!()
+        }
+
+        async fn get_channel_type(&mut self) -> ChannelType {
+            unreachable!()
+        }
+
+        async fn get_default_channel_permissions(&mut self) -> Override {
+            unreachable!()
+        }
+
+        async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
+            unreachable!()
+        }
+
+        async fn do_we_own_the_channel(&mut self) -> bool {
+            unreachable!()
+        }
+
+        async fn are_we_part_of_the_channel(&mut self) -> bool {
+            unreachable!()
+        }
+
+        async fn set_recipient_as_user(&mut self) {
+            unreachable!()
+        }
+
+        async fn set_server_from_channel(&mut self) {
+            unreachable!()
+        }
+    }
+}
