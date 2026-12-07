@@ -5,7 +5,7 @@ pub use rocket::response::Redirect;
 use rocket::{Build, Rocket};
 
 mod bots;
-mod channels;
+pub(crate) mod channels;
 mod customisation;
 mod invites;
 mod onboard;

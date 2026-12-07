@@ -298,20 +298,26 @@ Rules for `PUT /channels/{channel}/permissions/users/{user}`, `DELETE …` and
 for permissions given when creating a channel:
 - the caller needs ManagePermissions (server-level when creating,
   channel-level otherwise);
-- the caller can only allow or deny bits they have themselves; removing an
+- the caller can only allow bits they have themselves; removing an
   override moves its bits back to neutral and follows the same rule
   (`403 CannotGiveMissingPermissions`);
-- no role-rank check for member overrides (role overrides given at creation
-  still need the role ranked below the caller: `NotElevated`);
-- the user must be a member of the server (`404 NotFound` / `UnknownUser`);
+- allows have no rank check (a bot can let anyone in), but a non-owner may
+  only **add deny bits** for themselves or members ranked below them
+  (`403 NotElevated`); role overrides given at creation also need the role
+  ranked below the caller (`NotElevated`);
+- `PUT` and creating need the user to be a current member of the server
+  (`404 NotFound` / `UnknownUser`); `DELETE` doesn't, so leftovers can be
+  cleared, and deleting a missing entry succeeds without changing anything;
 - a non-owner can't take away their own ViewChannel
   (`CannotRemoveOwnChannelView`), so a bot creating a private channel must
   give itself ViewChannel;
-- at most 100 role and 100 member entries when creating.
+- at most 100 member entries per channel (`400 FailedValidation`), and at
+  most 100 role and 100 member entries when creating.
 
 Changes take effect immediately: the channel appears (`ChannelCreate`) or
 disappears (`ChannelDelete`) on the affected member's connections, voice
-permissions of people already in the call are re-synced, and the change is
+permissions of people already in the call are re-synced (a member who loses
+ViewChannel or Connect is taken out of the call), and the change is
 audit-logged as a channel edit. When a member leaves, is kicked or banned,
 their overrides in that server are deleted.
 
@@ -356,7 +362,7 @@ Errors are JSON: `{"type": "<ErrorType>", …extra fields, "location"?}`.
 | 400 | `InvalidOperation`, `InvalidProperty` | e.g. ephemeral without user, embed media in ephemeral |
 | 401 | `InvalidSession` | bad or reset token |
 | 403 | `MissingPermission` (`permission`) | the bot (or caller) lacks a channel permission; `permission` is its name, e.g. `"ManageChannel"` |
-| 403 | `NotElevated` | role ranked too high |
+| 403 | `NotElevated` | role ranked too high, or adding a deny for a member not ranked below you |
 | 403 | `CannotGiveMissingPermissions` | tried to allow / deny a permission you don't have |
 | 403 | `CannotRemoveOwnChannelView` | the change would hide the channel from you |
 | 404 | `NotFound`, `UnknownChannel`, `UnknownUser` | |

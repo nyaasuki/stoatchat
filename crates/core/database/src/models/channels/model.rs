@@ -541,13 +541,21 @@ impl Channel {
                 db.set_channel_user_permission(id, user_id, permissions)
                     .await?;
 
-                match permissions {
-                    Some(permissions) => {
-                        user_permissions.insert(user_id.to_string(), permissions);
-                    }
-                    None => {
-                        user_permissions.remove(user_id);
-                    }
+                // Re-read: another member's entry may have changed at the same
+                // time, and the event replaces the whole map on clients.
+                match db.fetch_channel(id).await {
+                    Ok(Channel::TextChannel {
+                        user_permissions: stored,
+                        ..
+                    }) => *user_permissions = stored,
+                    _ => match permissions {
+                        Some(permissions) => {
+                            user_permissions.insert(user_id.to_string(), permissions);
+                        }
+                        None => {
+                            user_permissions.remove(user_id);
+                        }
+                    },
                 }
 
                 EventV1::ChannelUpdate {

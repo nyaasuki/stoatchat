@@ -282,9 +282,10 @@ Content-Type: application/json
 <ul>
   <li>机器人要有「管理频道」和「管理权限」两个权限。</li>
   <li><b>只能给出自己有的权限</b>。比如机器人自己没有「视频」权限，就不能给别人打开视频。</li>
+  <li><b>拒绝要看排名</b>：给谁「允许」都可以（机器人能把管理员拉进房间），但给别人加「拒绝」时，对方的身份组必须排在机器人下面（服主不受限）。只是把人移出去用 <code>DELETE</code>，不需要加拒绝。</li>
   <li>不能把自己挡在外面：设置完以后自己还必须能看见这个频道。</li>
-  <li>只能给本服务器的成员设。成员退出、被踢或被封禁时，他的这些设置会自动删掉。</li>
-  <li>改完马上生效：被拉进来的人频道列表里立刻出现这个频道，被移出的人立刻消失；正在语音里的人权限也会跟着变。</li>
+  <li>只能给本服务器的成员设，一个频道最多 100 人。成员退出、被踢或被封禁时，他的这些设置会自动删掉；万一有残留，<code>DELETE</code> 照样能删。</li>
+  <li>改完马上生效：被拉进来的人频道列表里立刻出现这个频道，被移出的人立刻消失；正在语音里的人权限也会跟着变，看不到这个频道的人会被移出通话。</li>
 </ul>
 <div class="warn"><b>一个要注意的地方：</b>如果服务器里有身份组在自己的权限里明确勾了「允许查看频道」，带这个身份组的人仍然能看见私密频道（这是官方的计算顺序）。新建的身份组默认不会这样。真遇到了，建频道时在 <code>role_permissions</code> 里把这个身份组的「查看频道」设成禁止，前提是机器人的身份组排在它上面。</div>
 <p><b>自动关闭</b>（比如 1 小时后、没人说话 30 分钟、语音频道没人了）由机器人自己来做：它能收到消息和进出语音的事件，到时间调删除频道的接口就行。记得把到期时间存到文件里，机器人重启后先检查一遍，免得漏关。</p>
@@ -409,6 +410,7 @@ connect();</code></pre>
   <tr><td><code>InvalidSession</code></td><td>令牌不对</td><td>检查令牌，是不是被重置了</td></tr>
   <tr><td><code>MissingPermission</code></td><td>机器人（或用命令的人）缺权限，<code>permission</code> 字段写了缺哪个，比如 <code>"ManageChannel"</code></td><td>去服务器设置给机器人的身份组加上</td></tr>
   <tr><td><code>CannotGiveMissingPermissions</code></td><td>想给出自己没有的权限</td><td>只给机器人自己有的权限</td></tr>
+  <tr><td><code>NotElevated</code></td><td>想给排名不比机器人低的人加「拒绝」，或者设置排在机器人上面的身份组</td><td>把机器人的身份组往上拖；移出房间用 <code>DELETE</code> 就行</td></tr>
   <tr><td><code>CannotRemoveOwnChannelView</code></td><td>这样改完自己就看不到频道了</td><td>把机器人自己也加进可见名单</td></tr>
   <tr><td><code>FailedValidation</code></td><td>发的内容格式不对</td><td>看 <code>error</code> 字段</td></tr>
   <tr><td><code>NotFound</code> / <code>UnknownChannel</code></td><td>东西不存在，或者机器人看不到</td><td></td></tr>

@@ -49,7 +49,7 @@ BOT_TOKEN=令牌 node bot.mjs
     volumes:
       - ./roombot:/app:ro
       - ./roombot-data:/data
-    mem_limit: 64m
+    mem_limit: 128m
     depends_on: [api, events]
 ```
 

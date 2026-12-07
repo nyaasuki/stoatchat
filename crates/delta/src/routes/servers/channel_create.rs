@@ -14,6 +14,7 @@ use rocket::serde::json::Json;
 use rocket::State;
 use validator::Validate;
 
+use crate::routes::channels::permissions_set_user::throw_if_cannot_deny;
 use crate::util::audit_log_reason::AuditLogReason;
 
 /// Most role / member permission entries a new channel may carry
@@ -25,8 +26,8 @@ const MAX_PERMISSION_ENTRIES: usize = 100;
 ///
 /// Custom fork: may carry `default_permissions`, `role_permissions` and
 /// `user_permissions` so the channel is restricted from the moment it exists
-/// (needs ManagePermissions; you can only allow or deny what you have, and
-/// must still see the channel).
+/// (needs ManagePermissions; you can only allow what you have, only deny
+/// members ranked below you, and must still see the channel).
 #[openapi(tag = "Server Information")]
 #[post("/<server>/channels", data = "<data>")]
 pub async fn create_server_channel(
@@ -88,11 +89,13 @@ pub async fn create_server_channel(
         }
 
         for (member_id, value) in &user_permissions {
-            if db.fetch_member(&server.id, member_id).await.is_err() {
-                return Err(create_error!(UnknownUser));
-            }
+            let member = db
+                .fetch_member(&server.id, member_id)
+                .await
+                .map_err(|_| create_error!(UnknownUser))?;
 
             permissions.throw_permission_override(None, value).await?;
+            throw_if_cannot_deny(&server, &user.id, our_rank, &member, value.deny)?;
         }
 
         // The creator must still be able to see what they made

@@ -248,7 +248,7 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
         }
     }
 
-    /// Get the ordered role overrides (from lowest to highest) for this member in this channel
+    /// Get this member's own override in this channel (custom fork), applied after roles
     async fn get_our_channel_user_override(&mut self) -> Option<Override> {
         match self.channel.as_deref() {
             Some(Channel::TextChannel {
@@ -260,6 +260,7 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
         }
     }
 
+    /// Get the ordered role overrides (from lowest to highest) for this member in this channel
     async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
         if let Some(channel) = &self.channel {
             match channel {

@@ -26,7 +26,7 @@ mod message_unpin;
 mod message_unreact;
 mod permissions_set;
 mod permissions_set_default;
-mod permissions_set_user;
+pub(crate) mod permissions_set_user;
 mod voice_join;
 mod voice_stop_ring;
 mod webhook_create;

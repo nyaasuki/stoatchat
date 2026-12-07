@@ -4,24 +4,51 @@
 use revolt_database::{
     events::client::EventV1,
     util::{permissions::DatabasePermissionQuery, reference::Reference},
-    voice::{sync_voice_permissions, VoiceClient},
-    AuditLogEntryAction, Channel, Database, PartialChannel, User,
+    voice::{
+        is_in_voice_channel, remove_user_from_voice_channel, sync_voice_permissions,
+        UserVoiceChannel, VoiceClient,
+    },
+    AuditLogEntryAction, Channel, Database, Member, PartialChannel, Server, User,
 };
 use revolt_models::v0;
 use revolt_permissions::{
-    calculate_channel_permissions, ChannelPermission, Override, OverrideField,
+    calculate_channel_permissions, ChannelPermission, Override, OverrideField, PermissionQuery,
+    PermissionValue,
 };
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 
 use crate::util::audit_log_reason::AuditLogReason;
 
-/// Whether `user` can see `channel` (as it is now)
-async fn sees(db: &Database, channel: &Channel, user: &User) -> bool {
+/// Most member entries one channel may carry (same as when creating a channel)
+pub const MAX_USER_PERMISSIONS: usize = 100;
+
+/// What `user` can do in `channel` (as it is now)
+async fn channel_permissions(db: &Database, channel: &Channel, user: &User) -> PermissionValue {
     let mut query = DatabasePermissionQuery::new(db, user).channel(channel);
-    calculate_channel_permissions(&mut query)
-        .await
-        .has_channel_permission(ChannelPermission::ViewChannel)
+    calculate_channel_permissions(&mut query).await
+}
+
+/// Denying someone something needs authority over them, like editing their
+/// roles: a non-owner may only add deny bits for members ranked below them
+/// (or for themselves). Allows aren't limited, so a bot can still let a
+/// higher-ranked member into a room.
+pub fn throw_if_cannot_deny(
+    server: &Server,
+    caller_id: &str,
+    caller_rank: i64,
+    target: &Member,
+    added_deny: u64,
+) -> Result<()> {
+    if added_deny == 0 || server.owner == caller_id || target.id.user == caller_id {
+        return Ok(());
+    }
+
+    if server.owner == target.id.user || target.get_ranking(server) <= caller_rank {
+        return Err(create_error!(NotElevated));
+    }
+
+    Ok(())
 }
 
 /// Shared checks and the actual change for set / remove
@@ -45,24 +72,44 @@ async fn apply_user_override(
     };
     let server_id = server_id.clone();
     let current: Option<Override> = user_permissions.get(&member_id).map(|v| (*v).into());
+    let entries = user_permissions.len();
 
     let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
     let permissions = calculate_channel_permissions(&mut query).await;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::ManagePermissions)?;
+    query.set_server_from_channel().await;
+    let caller_rank = query.get_member_rank().unwrap_or(i64::MIN);
 
-    // Like Discord: you can only grant or deny what you have yourself.
+    // Nothing to remove: no change, no event, no audit entry
+    if next.is_none() && current.is_none() {
+        return Ok(channel);
+    }
+
+    // Like Discord: you can only grant what you have yourself.
     // Removing an override counts as moving every bit back to neutral.
     permissions
-        .throw_permission_override(current, &next.clone().unwrap_or_default())
+        .throw_permission_override(current.clone(), &next.clone().unwrap_or_default())
         .await?;
 
-    // The override must be for a member of this server
-    let member_user = db
-        .fetch_user(&member_id)
-        .await
-        .map_err(|_| create_error!(UnknownUser))?;
-    if db.fetch_member(&server_id, &member_id).await.is_err() {
-        return Err(create_error!(NotFound));
+    let server = db.fetch_server(&server_id).await?;
+
+    // Setting needs a current member; removing doesn't, so a leftover entry
+    // for someone who already left can still be cleared.
+    let member = db.fetch_member(&server_id, &member_id).await.ok();
+    let member_user = db.fetch_user(&member_id).await.ok();
+    if let Some(next) = &next {
+        let (Some(member), Some(_)) = (&member, &member_user) else {
+            return Err(create_error!(NotFound));
+        };
+
+        let added_deny = next.deny & !current.as_ref().map(|c| c.deny).unwrap_or(0);
+        throw_if_cannot_deny(&server, &user.id, caller_rank, member, added_deny)?;
+
+        if current.is_none() && entries >= MAX_USER_PERMISSIONS {
+            return Err(create_error!(FailedValidation {
+                error: format!("at most {MAX_USER_PERMISSIONS} member entries per channel")
+            }));
+        }
     }
 
     let mut after = channel.clone();
@@ -81,47 +128,86 @@ async fn apply_user_override(
     }
 
     // Don't let a non-owner lock themselves out
-    if member_id == user.id {
-        let mut query = DatabasePermissionQuery::new(db, &user).channel(&after);
-        if !calculate_channel_permissions(&mut query)
+    if member_id == user.id
+        && !channel_permissions(db, &after, &user)
             .await
             .has_channel_permission(ChannelPermission::ViewChannel)
-        {
-            return Err(create_error!(CannotRemoveOwnChannelView));
-        }
+    {
+        return Err(create_error!(CannotRemoveOwnChannelView));
     }
 
-    let could_see = sees(db, &channel, &member_user).await;
-
-    let new_map = match &after {
-        Channel::TextChannel {
-            user_permissions, ..
-        } => user_permissions.clone(),
-        _ => unreachable!(),
+    let could_see = match &member_user {
+        Some(u) => channel_permissions(db, &channel, u)
+            .await
+            .has_channel_permission(ChannelPermission::ViewChannel),
+        None => false,
     };
-    let partial = PartialChannel {
-        user_permissions: Some(new_map),
-        ..Default::default()
-    };
-    let before = channel.generate_diff(&partial, &[]);
 
+    let before = channel.generate_diff(
+        &PartialChannel {
+            user_permissions: Some(match &after {
+                Channel::TextChannel {
+                    user_permissions, ..
+                } => user_permissions.clone(),
+                _ => unreachable!(),
+            }),
+            ..Default::default()
+        },
+        &[],
+    );
+
+    // Writes this one entry, then re-reads the channel so the event carries
+    // what's stored now (including concurrent changes to other members)
     channel
         .set_user_permission(db, &member_id, next.map(OverrideField::from))
         .await?;
 
-    // A member who only now sees the channel isn't subscribed to its topic
-    // yet: nudge their own sessions, which turn this into ChannelCreate.
-    if !could_see && sees(db, &channel, &member_user).await {
-        EventV1::ChannelUpdate {
-            id: channel.id().to_string(),
-            data: partial.clone().into(),
-            clear: vec![],
+    let partial = PartialChannel {
+        user_permissions: match &channel {
+            Channel::TextChannel {
+                user_permissions, ..
+            } => Some(user_permissions.clone()),
+            _ => None,
+        },
+        ..Default::default()
+    };
+
+    if let Some(member_user) = &member_user {
+        let now = channel_permissions(db, &channel, member_user).await;
+
+        // A member who only now sees the channel isn't subscribed to its topic
+        // yet: nudge their own sessions, which turn this into ChannelCreate.
+        if !could_see && now.has_channel_permission(ChannelPermission::ViewChannel) {
+            EventV1::ChannelUpdate {
+                id: channel.id().to_string(),
+                data: partial.clone().into(),
+                clear: vec![],
+            }
+            .p(format!("{member_id}!"))
+            .await;
         }
-        .p(format!("{member_id}!"))
-        .await;
+
+        // Shut out of a call they're in: take them out, not just mute them
+        if !now.has_channel_permission(ChannelPermission::ViewChannel)
+            || !now.has_channel_permission(ChannelPermission::Connect)
+        {
+            let voice_channel = UserVoiceChannel::from_channel(&channel);
+            if is_in_voice_channel(&member_id, &voice_channel)
+                .await
+                .unwrap_or(false)
+            {
+                if let Err(e) =
+                    remove_user_from_voice_channel(voice_client, &voice_channel, &member_id).await
+                {
+                    log::warn!(
+                        "couldn't remove {member_id} from voice in {}: {e:?}",
+                        channel.id()
+                    );
+                }
+            }
+        }
     }
 
-    let server = db.fetch_server(&server_id).await?;
     sync_voice_permissions(db, voice_client, &channel, Some(&server), None).await?;
 
     AuditLogEntryAction::ChannelEdit {
@@ -138,9 +224,10 @@ async fn apply_user_override(
 /// # Set Member Permission
 ///
 /// Sets permissions for one member in this channel, applied after role
-/// permissions. Needs ManagePermissions; you can only allow or deny
-/// permissions you have yourself. Channel must be a `TextChannel`.
-/// (Custom fork.)
+/// permissions. Needs ManagePermissions; you can only allow permissions you
+/// have yourself, and only add denies for members ranked below you (the
+/// owner can do anything). At most 100 member entries per channel.
+/// Channel must be a `TextChannel`. (Custom fork.)
 #[openapi(tag = "Channel Permissions")]
 #[put("/<target>/permissions/users/<member_id>", data = "<data>")]
 pub async fn set_user_permissions(
@@ -168,7 +255,8 @@ pub async fn set_user_permissions(
 
 /// # Remove Member Permission
 ///
-/// Removes one member's permission override from this channel.
+/// Removes one member's permission override from this channel. Works for
+/// people who already left the server; removing a missing entry is a no-op.
 /// (Custom fork.)
 #[openapi(tag = "Channel Permissions")]
 #[delete("/<target>/permissions/users/<member_id>")]
@@ -362,6 +450,74 @@ mod tests {
             .dispatch()
             .await;
         assert_eq!(response.status(), Status::NotFound);
+
+        // Denying someone needs authority over them (S1): the moderator may
+        // deny B (no roles) but not a higher-ranked member
+        let (_, _, boss) = harness.new_user().await;
+        let (mut boss_member, _) = Member::create(&harness.db, &server, &boss, None)
+            .await
+            .unwrap();
+        let boss_role = harness.new_role(&server, -1, None).await;
+        boss_member
+            .update(
+                &harness.db,
+                PartialMember {
+                    roles: Some(vec![boss_role.id.clone()]),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+        let send = ChannelPermission::SendMessage as u64;
+        let response = harness
+            .client
+            .put(format!("/channels/{channel_id}/permissions/users/{}", boss.id))
+            .header(Header::new("x-session-token", mod_session.token.clone()))
+            .json(&json!({ "permissions": { "allow": 0, "deny": send } }))
+            .dispatch()
+            .await;
+        assert_ne!(response.status(), Status::Ok);
+        // ...allowing them in is fine
+        let response = harness
+            .client
+            .put(format!("/channels/{channel_id}/permissions/users/{}", boss.id))
+            .header(Header::new("x-session-token", mod_session.token.clone()))
+            .json(&json!({ "permissions": { "allow": VIEW, "deny": 0 } }))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let response = harness
+            .client
+            .put(format!("/channels/{channel_id}/permissions/users/{}", b.id))
+            .header(Header::new("x-session-token", mod_session.token.clone()))
+            .json(&json!({ "permissions": { "allow": VIEW, "deny": send } }))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+
+        // A leftover entry for someone no longer in the server can still be
+        // removed (S5), and removing a missing entry is a no-op
+        let mut db_channel = harness.db.fetch_channel(&channel_id).await.unwrap();
+        db_channel
+            .set_user_permission(&harness.db, &outsider.id, Some(OverrideField { a: VIEW as i64, d: 0 }))
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let response = harness
+                .client
+                .delete(format!("/channels/{channel_id}/permissions/users/{}", outsider.id))
+                .header(Header::new("x-session-token", owner_session.token.clone()))
+                .dispatch()
+                .await;
+            assert_eq!(response.status(), Status::Ok);
+        }
+        match harness.db.fetch_channel(&channel_id).await.unwrap() {
+            Channel::TextChannel {
+                user_permissions, ..
+            } => assert!(!user_permissions.contains_key(&outsider.id)),
+            _ => unreachable!(),
+        }
 
         // Leaving the server drops B's override
         let b_member = harness.db.fetch_member(&server.id, &b.id).await.unwrap();
