@@ -147,6 +147,16 @@
 - 6 位数字验证码不能走旧的 `/verify/<token>`（否则随便猜 6 位数字就可能命中任意账号）；上线前发出去的 32 位链接在过期前仍然可以用。
 - 数据库：`verification` 的 `Pending` 多了可选的 `attempts`（为 0 时不写），老数据不用迁移。
 
+## 机器人斜杠命令与私密回复
+
+- `PUT/GET /bots/{id}/commands`：机器人（或它的主人）登记 / 读取自己的斜杠命令清单，整表替换。命令名可以用中文；参数类型 string / integer / boolean / user / channel / role，可带固定选项；可要求调用者在频道里有某些权限位。每个机器人最多 50 个命令，存在 `bots.commands`。
+- `GET /channels/{id}/commands`：当前用户在这个频道能用的命令，按机器人分组（只列在频道里、看得见频道的机器人）。
+- `POST /channels/{id}/commands`：运行命令。**不在频道里发消息**；服务器校验参数后把 `CommandInvoke` 事件只推给机器人的私有话题（`<bot_id>!`），调用记在 Redis `interaction:<id>`，15 分钟有效。机器人不在线返回 503 `BotOffline`。
+- `POST /channels/{id}/ephemeral`：仅机器人。给某一个人看的消息（「仅你可见」），不入库，只推 `EphemeralMessage` 事件到那个人的私有话题。带 `interaction` 时自动发给调用者并带上命令名。
+- 新错误：`UnknownCommand`（404）、`BotOffline`（503）、`UnknownInteraction`（404）。
+- 官方网页端不认识这两个新事件，会忽略；在网页端敲 `/…` 仍当普通消息发出。
+- 完整说明见 `developers/`（线上 https://chat2.nyaasuki.com/developers/ ，给 agent 的纯文本 `/developers/bots.md`）。改接口时一起改这两份文档。
+
 ## 3. 镜像构建
 
 `.github/workflows/fork-images.yml` 在推送到 `custom`、打 `fork-v*` tag 或手动触发时，用 GitHub 自带机器构建 amd64 镜像：
