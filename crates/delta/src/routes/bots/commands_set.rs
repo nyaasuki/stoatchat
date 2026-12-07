@@ -28,6 +28,15 @@ pub async fn set_bot_commands(
     v0::check_bot_commands(&data.commands)
         .map_err(|error| create_error!(FailedValidation { error }))?;
 
+    if let Some(command) = data.commands.iter().find(|c| {
+        c.permissions
+            .is_some_and(|bits| !crate::util::interactions::known_permission_bits(bits))
+    }) {
+        return Err(create_error!(FailedValidation {
+            error: format!("`{}`: unknown permission bits", command.name)
+        }));
+    }
+
     let mut bot = bot_id.as_bot(db).await?;
     if bot.owner != user.id && bot.id != user.id {
         return Err(create_error!(NotFound));
@@ -143,6 +152,25 @@ mod test {
             .dispatch()
             .await;
         assert_eq!(response.status(), Status::BadRequest);
+
+        // Unknown permission bits and repeated choice values are refused
+        for commands in [
+            json!([{ "name": "a", "description": "x", "permissions": -1 }]),
+            json!([{ "name": "a", "description": "x", "permissions": 1_i64 << 45 }]),
+            json!([{ "name": "a", "description": "x", "options": [
+                { "name": "o", "description": "x", "type": "integer",
+                  "choices": [{ "name": "one", "value": 1 }, { "name": "uno", "value": 1 }] }] }]),
+        ] {
+            let response = harness
+                .client
+                .put(format!("/bots/{}/commands", bot.id))
+                .header(Header::new("x-session-token", session.token.clone()))
+                .header(ContentType::JSON)
+                .body(json!({ "commands": commands }).to_string())
+                .dispatch()
+                .await;
+            assert_eq!(response.status(), Status::BadRequest, "{commands}");
+        }
 
         // Empty list clears
         let response = harness

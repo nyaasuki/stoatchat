@@ -15,6 +15,7 @@
 服务器上把这个目录拷到 `/root/stoat/developers/`，Caddy 挂成静态文件：
 
 ```caddyfile
+redir /developers /developers/ 308
 handle_path /developers/* {
 	root * /srv/developers
 	file_server

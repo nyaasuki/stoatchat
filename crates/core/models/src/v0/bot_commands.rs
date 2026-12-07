@@ -1,12 +1,12 @@
 //! Slash commands registered by bots, command invocations and
 //! private ("only you can see this") replies.
 //!
-//! Custom fork feature, see `docs/bots/` for the human and agent guides.
+//! Custom fork feature, see `developers/` for the human and agent guides.
 
 #[cfg(feature = "validator")]
 use validator::Validate;
 
-use super::{Masquerade, Member, Message, SendableEmbed, User};
+use super::{Member, Message, SendableEmbed, User};
 
 /// Most commands a single bot may register
 pub const MAX_BOT_COMMANDS: usize = 50;
@@ -14,6 +14,8 @@ pub const MAX_BOT_COMMANDS: usize = 50;
 pub const MAX_COMMAND_OPTIONS: usize = 10;
 /// Most choices a single option may declare
 pub const MAX_COMMAND_CHOICES: usize = 25;
+/// Highest permission bit field a command may require (bits 0–51)
+pub const MAX_PERMISSION_BITS: i64 = 0x000F_FFFF_FFFF_FFFF;
 
 auto_derived!(
     /// Type of a command option
@@ -171,14 +173,11 @@ auto_derived!(
         /// Message content
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub content: Option<String>,
-        /// Embeds (no `media`)
+        /// Embeds (no `media`). Masquerade is not allowed: private
+        /// messages always show the bot's real name and avatar.
         #[serde(skip_serializing_if = "Option::is_none", default)]
         #[cfg_attr(feature = "validator", validate)]
         pub embeds: Option<Vec<SendableEmbed>>,
-        /// Name and / or avatar override
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        #[cfg_attr(feature = "validator", validate)]
-        pub masquerade: Option<Masquerade>,
     }
 
     /// Private message as delivered to the client
@@ -238,6 +237,12 @@ impl BotCommand {
             ));
         }
 
+        if let Some(bits) = self.permissions {
+            if !(0..=MAX_PERMISSION_BITS).contains(&bits) {
+                return Err(format!("`{}`: invalid permissions", self.name));
+            }
+        }
+
         let mut seen_optional = false;
         for (i, option) in self.options.iter().enumerate() {
             if !is_valid_command_name(&option.name) {
@@ -281,7 +286,23 @@ impl BotCommand {
                 ));
             }
 
-            for choice in &option.choices {
+            for (j, choice) in option.choices.iter().enumerate() {
+                if let CommandValue::String(value) = &choice.value {
+                    if value.chars().count() > 100 {
+                        return Err(format!(
+                            "`{}`: choice `{}` of `{}` is longer than 100 characters",
+                            self.name, choice.name, option.name
+                        ));
+                    }
+                }
+
+                if option.choices[..j].iter().any(|c| c.value == choice.value) {
+                    return Err(format!(
+                        "`{}`: option `{}` has the same choice value twice",
+                        self.name, option.name
+                    ));
+                }
+
                 if !option.option_type.accepts(&choice.value) {
                     return Err(format!(
                         "`{}`: choice `{}` of `{}` has the wrong type",

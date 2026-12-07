@@ -48,13 +48,6 @@ pub async fn send_ephemeral(
     permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
 
-    if let Some(masquerade) = &data.masquerade {
-        permissions.throw_if_lacking_channel_permission(ChannelPermission::Masquerade)?;
-        if masquerade.colour.is_some() {
-            permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageRole)?;
-        }
-    }
-
     let embeds = data.embeds.unwrap_or_default();
     if !embeds.is_empty() {
         permissions.throw_if_lacking_channel_permission(ChannelPermission::SendEmbeds)?;
@@ -147,13 +140,23 @@ pub async fn send_ephemeral(
             replies: None,
             reactions: Default::default(),
             interactions: Default::default(),
-            masquerade: data.masquerade,
+            masquerade: None,
             pinned: None,
             flags: 0,
         },
         interaction: data.interaction,
         command,
     };
+
+    // Not stored anywhere, so leave a trace (no content) for moderation
+    log::info!(
+        "ephemeral message {} from bot {} to user {} in channel {} (interaction: {})",
+        ephemeral.message.id,
+        user.id,
+        target_user.id,
+        channel.id(),
+        ephemeral.interaction.as_deref().unwrap_or("none")
+    );
 
     EventV1::EphemeralMessage(ephemeral.clone())
         .p(target_user.id.clone())

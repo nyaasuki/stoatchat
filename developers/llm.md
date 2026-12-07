@@ -35,8 +35,10 @@ ULIDs (time-sortable strings). Timestamps are ISO 8601.
 ## 3. Authentication
 
 - REST: header `X-Bot-Token: <token>` on every request.
-- WebSocket: `wss://chat2.nyaasuki.com/ws?version=1&format=json&token=<token>`,
-  or connect without `token` and send `{"type":"Authenticate","token":"<token>"}`.
+- WebSocket: connect to `wss://chat2.nyaasuki.com/ws?version=1&format=json`
+  and send `{"type":"Authenticate","token":"<token>"}` as the first message.
+  (`&token=<token>` in the URL also works but puts the token in access logs;
+  avoid it.)
 - A user account uses `X-Session-Token` instead; bots never do.
 
 ## 4. WebSocket protocol
@@ -96,7 +98,7 @@ Message:
   "replies": ["message id"],  // optional
   "masquerade": { "name": "…", "avatar": "https://…", "colour": "#ff99cc" }, // optional
   "edited": "2026-…",         // optional
-  "flags": 0                  // bit 1 = SuppressNotifications, 2 = MentionsEveryone, 4 = MentionsOnline
+  "flags": 0                  // upstream values: 1 = SuppressNotifications, 2 = MentionsEveryone, 3 = MentionsOnline
 }
 ```
 
@@ -119,8 +121,8 @@ File: `_id`, `tag`, `filename`, `content_type`, `size`, `metadata`. URL:
 ## 6. REST routes bots use most
 
 Message text uses Markdown. Mention a user with `<@user_id>`, a channel with
-`<#channel_id>`, a role with `<%role_id>`. Max content length 2000 chars
-(content + embed descriptions together).
+`<#channel_id>`, a role with `<%role_id>`. Max content length 2000 **UTF-8
+bytes** (content + embed descriptions together) — about 666 Chinese characters.
 
 | Action | Route | Body / notes | Needs |
 | --- | --- | --- | --- |
@@ -163,7 +165,7 @@ whole list; `{"commands": []}` removes all. Returns the stored list.
 {
   "commands": [
     {
-      "name": "私密频道",               // 1–32 chars; letters/digits of any script, "_" or "-"; no ASCII upper case; unique
+      "name": "私密频道",               // 1–32 chars; letters/digits of any script, "_" or "-"; no upper case letters (any script); unique
       "description": "开一个只有你们能看见的频道", // 1–100 chars
       "options": [                        // optional, max 10, required ones first, names unique
         {
@@ -176,13 +178,13 @@ whole list; `{"commands": []}` removes all. Returns the stored list.
           "name": "分钟",
           "description": "多久后关闭",
           "type": "integer",
-          "choices": [                    // optional, max 25, only for string / integer
+          "choices": [                    // optional, max 25, only for string / integer; values unique, string values ≤ 100 chars
             { "name": "30 分钟", "value": 30 },
             { "name": "1 小时", "value": 60 }
           ]
         }
       ],
-      "permissions": 1                    // optional channel permission bits the caller must have (§9); hidden otherwise
+      "permissions": 1                    // optional channel permission bits the caller must have (§9); hidden otherwise; only known bits
     }
   ]
 }
@@ -199,20 +201,29 @@ message naming the problem.
 [ { "bot": "<bot id>", "commands": [ BotCommand, … ] } ]
 ```
 
-Only bots that are in the channel and can see it are listed, and only commands
-whose `permissions` the caller has.
+Only bots that are in the channel and can see it **and send messages in it**
+are listed, and only commands whose `permissions` the caller has. A caller
+without SendMessage in the channel gets an empty list.
 
 ### 7.3 Invocation
 
 The client calls `POST /channels/{channel}/commands`
 `{"bot": "<id>", "command": "<name>", "options": [{"name": "…", "value": …}]}`.
 The server checks, in order: caller is not a bot; caller has ViewChannel and
-SendMessage; bot is in the channel and can see it; command exists; caller has
-its `permissions`; options are valid (known names, given once, required
-present, right JSON type, value among `choices`, a `user` value is a member of
-the server / recipient of the DM, a `channel` value is in the same server, a
-`role` value exists in the server); the bot is online (has a WebSocket open).
-Response `{"id": "<interaction id>"}`.
+SendMessage; bot is in the channel and can see it and send messages; command
+exists; caller has its `permissions`; options are valid (known names, given
+once, required present, right JSON type, value among `choices`, a `user` value
+is a member of the server / recipient of the DM, a `channel` value is in the
+same server **and the caller can see it**, a `role` value exists in the
+server); the bot is online (has a WebSocket open). Response
+`{"id": "<interaction id>"}`. Rate limit and slowmode: invoking shares the
+"send message" bucket (§10); slowmode is not applied.
+
+**What the server does not check:** whether the caller may *do* the thing with
+the member / channel / role they named (e.g. kick that member, close that
+channel). Check that in the bot before acting with the bot's own permissions,
+or the bot becomes a way around the permission system. `member.roles` in the
+event and `GET /servers/{server}/members/{user}` help with that.
 
 The bot then receives on its WebSocket:
 
@@ -235,9 +246,12 @@ The bot then receives on its WebSocket:
 Value JSON types: `string`, `user`, `channel`, `role` → string; `integer` →
 number; `boolean` → true/false.
 
-A bot should answer within a few seconds; the client shows nothing until an
-answer arrives. If the work takes long, send a private reply like "处理中…"
-first.
+A bot should answer within a few seconds; the client shows a "waiting" line
+and gives up after about 15 s. If the work takes long, send a private reply
+like "处理中…" first.
+
+Every WebSocket connection of the bot receives the event. Run one connection
+per bot, or deduplicate by interaction `id`.
 
 ### 7.4 Private replies ("仅你可见")
 
@@ -248,13 +262,14 @@ first.
   "interaction": "01J…",   // answer this invocation; user defaults to the caller
   "user": "01J…",          // required when there is no interaction; must be able to see the channel
   "content": "频道已开好：<#01J…>",
-  "embeds": [ { "title": "…", "description": "…", "colour": "#f5a3c7" } ], // no "media"
-  "masquerade": { "name": "…", "avatar": "https://…" }
+  "embeds": [ { "title": "…", "description": "…", "colour": "#f5a3c7" } ] // no "media"
 }
 ```
 
-Needs ViewChannel + SendMessage (+ SendEmbeds / Masquerade when used) in that
-channel. Same length limits as a normal message. Returns:
+Needs ViewChannel + SendMessage (+ SendEmbeds when used) in that channel. Same
+length limits as a normal message. No `masquerade`: private messages always
+show the bot's real name and avatar. Rate limit: shares the "send message"
+bucket (§10). Returns:
 
 ```jsonc
 { "message": Message, "interaction": "01J…"?, "command": "私密频道"? }
@@ -265,7 +280,8 @@ The target user gets the same object as a WebSocket event
 The message is never stored: it cannot be fetched, edited, deleted, replied
 to or reacted to, and it is gone after the user reloads. Without
 `interaction` a bot can still send proactive private notices (for example
-"this channel closes in 5 minutes") to anyone who can see the channel.
+"this channel closes in 5 minutes") to anyone who can see the channel. The
+server logs every private message (bot, user, channel, no content).
 
 ## 8. Errors
 
@@ -278,12 +294,12 @@ Errors are JSON: `{"type": "<ErrorType>", …extra fields, "location"?}`.
 | 400 | `EmptyMessage`, `PayloadTooLarge`, `TooManyEmbeds` (`max`) | message body |
 | 400 | `InvalidOperation`, `InvalidProperty` | e.g. ephemeral without user, embed media in ephemeral |
 | 401 | `InvalidSession` | bad or reset token |
-| 403 | `MissingPermission` (`permission`) | the bot (or caller) lacks a channel permission |
+| 403 | `MissingPermission` (`permission`) | the bot (or caller) lacks a channel permission; `permission` is its name, e.g. `"ManageChannel"` |
 | 403 | `NotElevated` | role ranked too high |
 | 404 | `NotFound`, `UnknownChannel`, `UnknownUser` | |
 | 404 | `UnknownCommand` **[custom]** | no such bot / command here |
 | 404 | `UnknownInteraction` **[custom]** | interaction expired (15 min), not this bot's, or another channel |
-| 429 | `TooManyRequests`-style empty body | rate limited, see §10 |
+| 429 | body `{"retry_after": <ms>}` | rate limited, see §10 |
 | 503 | `BotOffline` **[custom]** | the bot has no WebSocket connection |
 
 ## 9. Permission bits (channel)
@@ -325,8 +341,9 @@ hidden channel.
 
 Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining`,
 `X-RateLimit-Reset-After` (ms) and `X-RateLimit-Bucket`. On 429 wait
-`Reset-After` and retry. Defaults: sending messages 7 per 7 s per channel;
-other channel routes 15 per 10 s; `/bots` routes 10 per 10 s. Slowmode applies
+`Reset-After` (or the body's `retry_after`) and retry. Defaults: sending
+messages, running commands and private replies share one bucket, 7 per 7 s per
+user and channel; other channel routes 15 per 10 s; `/bots` routes 10 per 10 s. Slowmode applies
 to bots unless they have BypassSlowmode.
 
 ## 11. Minimal bot (Node.js 22+, no dependencies)
@@ -353,9 +370,12 @@ await api("PUT", `/bots/${(me = await api("GET", "/users/@me"))._id}/commands`, 
 });
 
 function connect(delay = 1000) {
-  const ws = new WebSocket(`${WS}?version=1&format=json&token=${TOKEN}`);
+  const ws = new WebSocket(`${WS}?version=1&format=json`);
   let timer;
-  ws.onopen = () => (timer = setInterval(() => ws.send(JSON.stringify({ type: "Ping", data: Date.now() })), 20000));
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: "Authenticate", token: TOKEN }));
+    timer = setInterval(() => ws.send(JSON.stringify({ type: "Ping", data: Date.now() })), 20000);
+  };
   ws.onclose = () => { clearInterval(timer); setTimeout(() => connect(Math.min(delay * 2, 60000)), delay); };
   ws.onmessage = async ({ data }) => {
     const event = JSON.parse(data);

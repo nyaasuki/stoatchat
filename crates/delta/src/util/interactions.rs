@@ -87,3 +87,20 @@ pub async fn can_see_channel(db: &Database, channel: &Channel, user: &User) -> R
         .await?
         .is_some_and(|p| p.has_channel_permission(ChannelPermission::ViewChannel)))
 }
+
+/// Whether `user` is in the channel and can both see it and send messages
+pub async fn can_talk_in_channel(db: &Database, channel: &Channel, user: &User) -> Result<bool> {
+    Ok(permissions_of(db, channel, user).await?.is_some_and(|p| {
+        p.has_channel_permission(ChannelPermission::ViewChannel)
+            && p.has_channel_permission(ChannelPermission::SendMessage)
+    }))
+}
+
+/// Whether every bit in `bits` is a known channel permission
+pub fn known_permission_bits(bits: i64) -> bool {
+    bits >= 0
+        && (0..64)
+            .map(|i| 1u64 << i)
+            .filter(|bit| bits as u64 & bit != 0)
+            .all(|bit| ChannelPermission::try_from(bit).is_ok())
+}

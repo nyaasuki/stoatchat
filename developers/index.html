@@ -139,9 +139,12 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line);
 <div class="tip">机器人默认是<b>私有</b>的，只有你能把它加到服务器。打开「公开」以后，别人知道它的 ID 也能加。</div>
 
 <h2 id="connect"><span class="n">3</span>连上来</h2>
-<p>机器人靠 WebSocket 实时收消息。连接时把令牌带在地址里：</p>
-<pre><code>wss://chat2.nyaasuki.com/ws?version=1&amp;format=json&amp;token=你的令牌</code></pre>
-<p>连上以后服务器会先发 <code>{"type":"Authenticated"}</code>，再发一个很大的 <code>Ready</code>，里面是机器人能看到的所有服务器、频道和用户。之后有什么事就推什么事过来，每条都是一个带 <code>type</code> 的 JSON。</p>
+<p>机器人靠 WebSocket 实时收消息。先连上这个地址：</p>
+<pre><code>wss://chat2.nyaasuki.com/ws?version=1&amp;format=json</code></pre>
+<p>连上后第一条发令牌：</p>
+<pre><code>{"type":"Authenticate","token":"你的令牌"}</code></pre>
+<div class="tip">也可以把令牌直接拼在地址里（<code>&amp;token=…</code>），但地址会被写进服务器访问日志，不推荐。</div>
+<p>令牌对了，服务器会先发 <code>{"type":"Authenticated"}</code>，再发一个很大的 <code>Ready</code>，里面是机器人能看到的所有服务器、频道和用户。之后有什么事就推什么事过来，每条都是一个带 <code>type</code> 的 JSON。</p>
 <p>两件必须做的事：</p>
 <ul>
   <li><b>心跳</b>：每 20 秒左右发一次 <code>{"type":"Ping","data":123}</code>，服务器会回 <code>Pong</code>。长时间不发，中间的网络设备可能会把连接掐掉。</li>
@@ -195,17 +198,19 @@ Content-Type: application/json
 }</code></pre>
 <div class="table"><table>
   <tr><th>字段</th><th>说明</th></tr>
-  <tr><td><code>name</code></td><td>命令名，不带 <code>/</code>。1 到 32 个字，可以用中文；只能有字母、数字、<code>_</code>、<code>-</code>，英文要小写，不能有空格。同一个机器人不能重名。</td></tr>
+  <tr><td><code>name</code></td><td>命令名，不带 <code>/</code>。1 到 32 个字，可以用中文；只能有字母、数字、<code>_</code>、<code>-</code>，不能有大写字母（任何文字的大写都不行），不能有空格。同一个机器人不能重名。</td></tr>
   <tr><td><code>description</code></td><td>在选择器里显示的说明，1 到 100 个字。</td></tr>
   <tr><td><code>options</code></td><td>参数，最多 10 个，<b>必填的要排在前面</b>。</td></tr>
   <tr><td><code>options[].type</code></td><td><code>string</code> 文字、<code>integer</code> 整数、<code>boolean</code> 是/否、<code>user</code> 某个成员、<code>channel</code> 某个频道、<code>role</code> 某个身份组。</td></tr>
-  <tr><td><code>options[].choices</code></td><td>可选。给出固定选项让用户点选，最多 25 个，只有文字和整数参数能用，例如 <code>[{"name":"半小时","value":30}]</code>。</td></tr>
-  <tr><td><code>permissions</code></td><td>可选。用户在这个频道必须有的权限（数字，见 <a href="llm.md">权限表</a>）。没有的人在选择器里看不到这个命令。比如只给管理员用就填 1（管理频道）。</td></tr>
+  <tr><td><code>options[].choices</code></td><td>可选。给出固定选项让用户点选，最多 25 个，只有文字和整数参数能用，例如 <code>[{"name":"半小时","value":30}]</code>。<code>value</code> 不能重复，文字值最多 100 个字。</td></tr>
+  <tr><td><code>permissions</code></td><td>可选。用户在这个频道必须有的权限（数字，见 <a href="llm.md">权限表</a>）。没有的人在选择器里看不到这个命令。比如只给管理员用就填 1（管理频道）。只能填权限表里有的位。</td></tr>
 </table></div>
 <p>一个机器人最多 50 个命令。清单不合法时返回 400，<code>error</code> 字段会写清楚哪里不对。传 <code>{"commands": []}</code> 就是删光。</p>
 
 <h3>② 用户调用时，服务器替你检查</h3>
-<p>用户点运行以后，服务器会先检查：这个人能在这里发言吗？机器人在这个频道吗？命令存在吗？有没有要求的权限？必填参数都填了吗？类型对不对？选的成员、频道、身份组是不是这个服务器的？机器人在线吗？都通过了才转给机器人。所以机器人收到的参数<b>一定是合法的</b>，不用再自己校验格式。</p>
+<p>用户点运行以后，服务器会先检查：这个人能在这里发言吗？机器人在这个频道、能在这里发言吗？命令存在吗？有没有要求的权限？必填参数都填了吗？类型对不对？选的成员、身份组是不是这个服务器的？选的频道是不是这个服务器的、调用的人自己看不看得见？机器人在线吗？都通过了才转给机器人。所以参数的<b>格式</b>不用再校验。</p>
+<div class="tip"><b>但权限要机器人自己判断。</b>服务器只保证选的成员、频道、身份组存在于本服务器，不管调用的人有没有权对它做这件事。比如 <code>/踢人 成员:小明</code>，机器人要先看调用的人有没有踢人的权限（事件里的 <code>member.roles</code>，或者用接口查），否则谁都能借机器人的手踢人。</div>
+<p>调用命令和发消息共用同一个限流（每个频道 7 秒 7 次）。在只读频道（没有发言权限）里，选择器里不会有命令；机器人自己在频道里不能发言时，它的命令也不会出现。</p>
 
 <h3>③ 机器人收到 <code>CommandInvoke</code></h3>
 <pre><code>{
@@ -225,7 +230,8 @@ Content-Type: application/json
 
 <h3>④ 回复</h3>
 <p>想让大家都看到，就照常发消息到 <code>channel</code>；只想让用命令的人看到，用下一节的私密回复。两种可以一起用。</p>
-<div class="tip">收到命令后最好几秒内回点什么。客户端在收到回复之前什么都不显示，太久没反应用户会以为坏了。要干很久的活，先私密回一句「处理中…」。</div>
+<div class="tip">收到命令后最好几秒内回点什么。客户端先显示一行「正在等待机器人…」，大约 15 秒没回复就显示「没有回应」。要干很久的活，先私密回一句「处理中…」。</div>
+<div class="tip">机器人同时开了几个 WebSocket 连接，每个连接都会收到同一次调用。只开一个连接，或者按 <code>id</code> 去重。</div>
 
 <h2 id="ephemeral"><span class="n">6</span>仅你可见的回复<span class="tag">本站</span></h2>
 <p>像 Discord 那样，在频道里显示一条<b>只有某一个人能看到</b>的消息：</p>
@@ -243,9 +249,11 @@ Content-Type: application/json
 <ul>
   <li>不是回复命令、只是想私下提醒某人（比如「频道 5 分钟后关闭」），不填 <code>interaction</code>，改填 <code>"user": "用户ID"</code>，这个人必须能看到这个频道。</li>
   <li>可以带 <code>embeds</code> 卡片，但卡片里不能放图片文件（<code>media</code>）。</li>
-  <li>机器人要在这个频道有「查看频道」和「发送消息」权限。</li>
+  <li>机器人要在这个频道有「查看频道」和「发送消息」权限。和发消息共用限流。</li>
+  <li>不能换名字和头像（不支持 <code>masquerade</code>），总是显示机器人本来的名字和头像，防止冒充。</li>
+  <li>服务器会给每条私密消息记一行日志（哪个机器人、发给谁、哪个频道，不记内容），方便管理员排查。</li>
   <li>这种消息<b>不保存</b>：不能被拉取、编辑、删除、回复、加表情，用户重启客户端就没了。适合放结果、提示和错误信息，重要内容请发普通消息。</li>
-  <li>只有我们的桌面客户端会显示，网页端不显示。</li>
+  <li>只有我们的桌面客户端（0.2.5 起）会显示，网页端不显示。</li>
 </ul>
 
 <h2 id="example"><span class="n">7</span>完整示例</h2>
@@ -285,10 +293,11 @@ await api("PUT", `/bots/${me._id}/commands`, {
 
 // 连 WebSocket，断了自动重连
 function connect(wait = 1000) {
-  const ws = new WebSocket(`${WS}?version=1&amp;format=json&amp;token=${TOKEN}`);
+  const ws = new WebSocket(`${WS}?version=1&amp;format=json`);
   let heartbeat;
   ws.onopen = () =&gt; {
     wait = 1000;
+    ws.send(JSON.stringify({ type: "Authenticate", token: TOKEN }));
     heartbeat = setInterval(() =&gt; ws.send(JSON.stringify({ type: "Ping", data: Date.now() })), 20000);
   };
   ws.onclose = () =&gt; {
@@ -363,10 +372,10 @@ connect();</code></pre>
 <div class="table"><table>
   <tr><th>type</th><th>意思</th><th>怎么办</th></tr>
   <tr><td><code>InvalidSession</code></td><td>令牌不对</td><td>检查令牌，是不是被重置了</td></tr>
-  <tr><td><code>MissingPermission</code></td><td>机器人缺权限，<code>permission</code> 字段写了缺哪个</td><td>去服务器设置给机器人的身份组加上</td></tr>
+  <tr><td><code>MissingPermission</code></td><td>机器人（或用命令的人）缺权限，<code>permission</code> 字段写了缺哪个，比如 <code>"ManageChannel"</code></td><td>去服务器设置给机器人的身份组加上</td></tr>
   <tr><td><code>FailedValidation</code></td><td>发的内容格式不对</td><td>看 <code>error</code> 字段</td></tr>
   <tr><td><code>NotFound</code> / <code>UnknownChannel</code></td><td>东西不存在，或者机器人看不到</td><td></td></tr>
-  <tr><td><code>EmptyMessage</code> / <code>PayloadTooLarge</code></td><td>消息是空的 / 超过 2000 字</td><td></td></tr>
+  <tr><td><code>EmptyMessage</code> / <code>PayloadTooLarge</code></td><td>消息是空的 / 太长：上限 2000 <b>字节</b>（UTF-8），中文一个字占 3 字节，大约 666 个汉字</td><td></td></tr>
   <tr><td><code>UnknownInteraction</code> <span class="tag">本站</span></td><td>调用 ID 过期了（超过 15 分钟）或者不是这个频道的</td><td>改发普通消息，或者带 <code>user</code> 发私密消息</td></tr>
   <tr><td><code>UnknownCommand</code> <span class="tag">本站</span></td><td>（用户那边看到）没有这个命令，或者机器人不在这个频道</td><td></td></tr>
   <tr><td><code>BotOffline</code> <span class="tag">本站</span></td><td>（用户那边看到）机器人没连着 WebSocket</td><td>检查机器人进程是不是挂了</td></tr>
@@ -374,7 +383,7 @@ connect();</code></pre>
 
 <h2 id="limits"><span class="n">⏱</span>限流和安全</h2>
 <ul>
-  <li>发消息每个频道 7 秒内最多 7 条，其他频道操作 10 秒内 15 次。超了返回 429，响应头 <code>X-RateLimit-Reset-After</code> 告诉你还要等多少毫秒。</li>
+  <li>发消息、调用命令、私密回复共用一个限流：每个频道 7 秒内最多 7 次；其他频道操作 10 秒内 15 次。超了返回 429，响应头 <code>X-RateLimit-Reset-After</code>（或者返回体里的 <code>retry_after</code>）告诉你还要等多少毫秒。</li>
   <li>频道开了慢速模式，机器人也要遵守，除非给它「绕过慢速模式」权限。</li>
   <li>令牌放环境变量或配置文件里，别写死在代码里、别提交到仓库。</li>
   <li>只给机器人它真正需要的权限。</li>

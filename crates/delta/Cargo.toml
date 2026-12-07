@@ -77,7 +77,7 @@ revolt-models = { workspace = true, features = [
 ] }
 revolt-presence = { workspace = true }
 revolt-result = { workspace = true, features = ["rocket", "okapi"] }
-revolt-permissions = { workspace = true, features = ["schemas"] }
+revolt-permissions = { workspace = true, features = ["schemas", "try-from-primitive"] }
 revolt-ratelimits = { workspace = true, features = ["rocket"] }
 
 # voice

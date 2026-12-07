@@ -15,9 +15,12 @@ use rocket::{serde::json::Json, State};
 use ulid::Ulid;
 use validator::Validate;
 
-use crate::util::interactions::{can_see_channel, store_interaction, StoredInteraction};
+use crate::util::interactions::{
+    can_see_channel, can_talk_in_channel, store_interaction, StoredInteraction,
+};
 
-/// Ids of bot users that are in this channel and can see it
+/// Bot users that are in this channel and can see and talk in it
+/// (a bot that can't send messages couldn't answer anyway)
 async fn bots_in_channel(db: &Database, channel: &Channel) -> Result<Vec<User>> {
     #[allow(deprecated)]
     let candidate_ids: Vec<String> = match channel {
@@ -39,7 +42,7 @@ async fn bots_in_channel(db: &Database, channel: &Channel) -> Result<Vec<User>> 
 
     let mut bots = vec![];
     for user in db.fetch_users(&candidate_ids).await? {
-        if user.bot.is_some() && can_see_channel(db, channel, &user).await? {
+        if user.bot.is_some() && can_talk_in_channel(db, channel, &user).await? {
             bots.push(user);
         }
     }
@@ -51,6 +54,16 @@ fn may_use(command: &v0::BotCommand, permissions: &PermissionValue) -> bool {
     command
         .permissions
         .is_none_or(|bits| permissions.has(bits as u64))
+}
+
+/// Name of the first permission in `bits` that `permissions` lacks
+fn missing_permission(bits: i64, permissions: &PermissionValue) -> String {
+    (0..52)
+        .map(|i| 1u64 << i)
+        .filter(|bit| bits as u64 & bit != 0 && !permissions.has(*bit))
+        .find_map(|bit| ChannelPermission::try_from(bit).ok())
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| bits.to_string())
 }
 
 /// # List Channel Commands
@@ -70,6 +83,11 @@ pub async fn list_commands(
     let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
     let permissions = calculate_channel_permissions(&mut query).await;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+
+    // Running a command needs the same permission as sending a message
+    if !permissions.has_channel_permission(ChannelPermission::SendMessage) {
+        return Ok(Json(vec![]));
+    }
 
     let mut result = vec![];
     for bot_user in bots_in_channel(db, &channel).await? {
@@ -102,6 +120,7 @@ pub async fn list_commands(
 async fn validate_options(
     db: &Database,
     channel: &Channel,
+    user: &User,
     command: &v0::BotCommand,
     given: Vec<v0::CommandOptionValue>,
 ) -> std::result::Result<Vec<v0::CommandOptionValue>, String> {
@@ -138,11 +157,16 @@ async fn validate_options(
                     v0::CommandOptionType::User,
                     Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. },
                 ) => recipients.contains(s),
+                // The caller must be able to see the channel they name,
+                // or it could be used to probe for (or act on) hidden channels
                 (v0::CommandOptionType::Channel, _) => match db.fetch_channel(s).await {
-                    Ok(other) => match channel.server() {
-                        Some(server) => other.server() == Some(server),
-                        None => other.id() == channel.id(),
-                    },
+                    Ok(other) => {
+                        let same_place = match channel.server() {
+                            Some(server) => other.server() == Some(server),
+                            None => other.id() == channel.id(),
+                        };
+                        same_place && can_see_channel(db, &other, user).await.unwrap_or(false)
+                    }
                     Err(_) => false,
                 },
                 (v0::CommandOptionType::Role, Channel::TextChannel { server, .. }) => db
@@ -207,7 +231,7 @@ pub async fn invoke_command(
         .await
         .map_err(|_| create_error!(UnknownCommand))?;
     let bot_user = db.fetch_user(&bot.id).await?;
-    if !can_see_channel(db, &channel, &bot_user).await? {
+    if !can_talk_in_channel(db, &channel, &bot_user).await? {
         return Err(create_error!(UnknownCommand));
     }
 
@@ -219,11 +243,11 @@ pub async fn invoke_command(
 
     if !may_use(command, &permissions) {
         return Err(create_error!(MissingPermission {
-            permission: format!("{:?}", command.permissions.unwrap_or_default())
+            permission: missing_permission(command.permissions.unwrap_or_default(), &permissions)
         }));
     }
 
-    let options = validate_options(db, &channel, command, data.options)
+    let options = validate_options(db, &channel, &user, command, data.options)
         .await
         .map_err(|error| create_error!(FailedValidation { error }))?;
 
@@ -436,5 +460,132 @@ mod test {
             .dispatch()
             .await;
         assert_eq!(response.status(), Status::BadRequest);
+    }
+
+    async fn set_default(harness: &TestHarness, token: &str, channel: &str, deny: u64) {
+        let response = harness
+            .client
+            .put(format!("/channels/{channel}/permissions/default"))
+            .header(Header::new("x-session-token", token.to_string()))
+            .header(ContentType::JSON)
+            .body(json!({ "permissions": { "allow": 0, "deny": deny } }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+    }
+
+    #[rocket::async_test]
+    async fn hidden_and_read_only_channels() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (_, member_session, member_user) = harness.new_user().await;
+        let (server, channels) = harness.new_server(&user).await;
+        let channel = &channels[0];
+        let hidden = harness.new_channel(&server).await;
+        let server = harness.db.fetch_server(&server.id).await.unwrap();
+        let read_only = harness.new_channel(&server).await;
+
+        let (mut bot, bot_user) = harness.new_bot(&user).await;
+        bot.update(
+            &harness.db,
+            PartialBot {
+                commands: Some(
+                    serde_json::from_value(json!([
+                        { "name": "close", "description": "close a channel",
+                          "options": [{ "name": "where", "description": "channel",
+                                        "type": "channel", "required": true }] }
+                    ]))
+                    .unwrap(),
+                ),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        for u in [&user, &bot_user, &member_user] {
+            Member::create(&harness.db, &server, u, Some(channels.clone()))
+                .await
+                .unwrap();
+        }
+        mark_online(&bot.id).await;
+
+        // ViewChannel = 1 << 20, SendMessage = 1 << 22
+        set_default(&harness, &session.token, hidden.id(), 1 << 20).await;
+        set_default(&harness, &session.token, read_only.id(), 1 << 22).await;
+
+        let list = |token: String, channel: String| {
+            let client = &harness.client;
+            async move {
+                let response = client
+                    .get(format!("/channels/{channel}/commands"))
+                    .header(Header::new("x-session-token", token))
+                    .dispatch()
+                    .await;
+                assert_eq!(response.status(), Status::Ok);
+                response
+                    .into_json::<Vec<v0::ChannelBotCommands>>()
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let invoke = |token: String, channel: String, body: serde_json::Value| {
+            let client = &harness.client;
+            async move {
+                client
+                    .post(format!("/channels/{channel}/commands"))
+                    .header(Header::new("x-session-token", token))
+                    .header(ContentType::JSON)
+                    .body(body.to_string())
+                    .dispatch()
+                    .await
+                    .status()
+            }
+        };
+
+        // Normal channel: listed
+        assert_eq!(list(member_session.token.clone(), channel.id().to_string()).await.len(), 1);
+
+        // The bot can't see the hidden channel: not listed, can't be run there
+        assert!(list(session.token.clone(), hidden.id().to_string()).await.is_empty());
+        assert_eq!(
+            invoke(
+                session.token.clone(),
+                hidden.id().to_string(),
+                json!({ "bot": bot.id, "command": "close",
+                        "options": [{ "name": "where", "value": channel.id() }] })
+            )
+            .await,
+            Status::NotFound
+        );
+
+        // Read-only channel: nobody without SendMessage gets commands,
+        // and a bot that can't answer isn't offered either
+        assert!(list(member_session.token.clone(), read_only.id().to_string()).await.is_empty());
+        assert!(list(session.token.clone(), read_only.id().to_string()).await.is_empty());
+        assert_eq!(
+            invoke(
+                member_session.token.clone(),
+                read_only.id().to_string(),
+                json!({ "bot": bot.id, "command": "close",
+                        "options": [{ "name": "where", "value": channel.id() }] })
+            )
+            .await,
+            Status::Forbidden
+        );
+
+        // A channel option must be one the caller can see
+        let close_hidden = json!({ "bot": bot.id, "command": "close",
+                                   "options": [{ "name": "where", "value": hidden.id() }] });
+        assert_eq!(
+            invoke(member_session.token.clone(), channel.id().to_string(), close_hidden.clone()).await,
+            Status::BadRequest
+        );
+        assert_eq!(
+            invoke(session.token.clone(), channel.id().to_string(), close_hidden).await,
+            Status::Ok
+        );
     }
 }
