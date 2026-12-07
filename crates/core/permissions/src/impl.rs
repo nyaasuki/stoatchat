@@ -26,7 +26,9 @@ pub async fn calculate_user_permissions<P: PermissionQuery>(query: &mut P) -> Pe
         permissions = UserPermission::Access as u64 + UserPermission::ViewProfile as u64;
     };
 
-    if query.have_mutual_connection().await && (query.are_we_a_bot().await || query.user_is_bot().await) {
+    // Custom (nyaasuki): anyone who shares a server or group with the user may
+    // message them, not only friends and bots. Blocks still win (handled above).
+    if query.have_mutual_connection().await {
         permissions += UserPermission::SendMessage as u64;
     };
 
