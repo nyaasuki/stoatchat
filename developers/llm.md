@@ -1,0 +1,395 @@
+# Stoat bot API (chat2.nyaasuki.com) — reference for agents
+
+Plain-text reference for writing a bot against this Stoat instance. Every
+field, route and error below exists on this server. Human tutorial (Chinese):
+https://chat2.nyaasuki.com/developers/
+
+Sections marked **[custom]** exist only on this instance (fork
+`nyaasuki/stoatchat`, branch `custom`); they are not in upstream Stoat/Revolt
+and upstream SDKs do not know them. Everything else is upstream Stoat API v0.
+
+## 1. Endpoints
+
+| What | Value |
+| --- | --- |
+| REST base | `https://chat2.nyaasuki.com/api` |
+| WebSocket | `wss://chat2.nyaasuki.com/ws` |
+| Server config (no auth) | `GET https://chat2.nyaasuki.com/api/` → JSON with `ws`, `features`, `revolt` (version) |
+| Files (upload / download) | `https://chat2.nyaasuki.com/autumn` |
+
+All REST bodies are JSON (`Content-Type: application/json`). IDs are 26-char
+ULIDs (time-sortable strings). Timestamps are ISO 8601.
+
+## 2. Getting a bot
+
+1. A human user creates it in the desktop client: Settings → 我的机器人 →
+   创建机器人 (or `POST /bots/create` `{"name": "my_bot"}` with a user session).
+   Name: 2–32 chars, letters, digits, `_`, `.`, `-`.
+2. The token (64 chars) is shown on the bot's page. Treat it as a password.
+   Reset: `PATCH /bots/{id}` `{"remove":["Token"]}` (logs the bot out everywhere).
+3. Add it to a server: on the bot's page pick a server under 加到服务器, or
+   `POST /bots/{id}/invite` `{"server": "<server id>"}` (inviter needs
+   ManageServer in that server). Bot id == bot user id.
+4. Give it permissions with a role in server settings like any member.
+
+## 3. Authentication
+
+- REST: header `X-Bot-Token: <token>` on every request.
+- WebSocket: connect to `wss://chat2.nyaasuki.com/ws?version=1&format=json`
+  and send `{"type":"Authenticate","token":"<token>"}` as the first message.
+  (`&token=<token>` in the URL also works but puts the token in access logs;
+  avoid it.)
+- A user account uses `X-Session-Token` instead; bots never do.
+
+## 4. WebSocket protocol
+
+Messages are JSON objects with a `type` field. Connect with `version=1&format=json`.
+
+Server → client, in order on connect:
+1. `{"type":"Authenticated"}`
+2. `{"type":"Ready","users":[...],"servers":[...],"channels":[...],"members":[...],"emojis":[...]}`
+   — everything the bot can see. `members` contains only the bot's own member
+   objects. Optional query `ready=users&ready=servers...` limits the fields.
+
+Client → server:
+- `{"type":"Ping","data":<number>}` → server answers `{"type":"Pong","data":<same>}`.
+  Send every 20–30 s; reconnect if no Pong within ~10 s.
+- `{"type":"BeginTyping","channel":"<id>"}` / `{"type":"EndTyping","channel":"<id>"}`
+
+Reconnect with exponential backoff (1 s, 2 s, 4 s … max 60 s). Events missed
+while disconnected are not replayed; refetch with REST if needed.
+
+Events a bot commonly handles (all carry `type`):
+
+| type | Payload (besides `type`) | Notes |
+| --- | --- | --- |
+| `Message` | a Message object (§5) | every new message in channels the bot can see, including its own |
+| `MessageUpdate` | `id`, `channel`, `data` (partial Message), `clear` | edits |
+| `MessageDelete` | `id`, `channel` | |
+| `MessageReact` / `MessageUnreact` | `id`, `channel_id`, `user_id`, `emoji_id` | |
+| `ChannelCreate` | a Channel object | |
+| `ChannelUpdate` | `id`, `data` (partial Channel), `clear` | |
+| `ChannelDelete` | `id` | |
+| `ServerMemberJoin` | `id` (server), `user`, `member` | |
+| `ServerMemberLeave` | `id` (server), `user`, `reason` | `reason`: `Leave`, `Kick`, `Ban` |
+| `ServerCreate` | `id`, `server`, `channels`, `emojis` | the bot was added to a server |
+| `ServerDelete` | `id` | the bot was removed |
+| `VoiceChannelJoin` / `VoiceChannelLeave` | `id` (channel), `state` / `user` | |
+| `CommandInvoke` **[custom]** | see §7.3 | only sent to the bot whose command was run |
+| `Bulk` | `v`: array of events | handle each element |
+
+Unknown `type` values must be ignored (new events get added).
+
+## 5. Objects
+
+Message:
+
+```jsonc
+{
+  "_id": "01J…",              // message id
+  "channel": "01J…",
+  "author": "01J…",           // user id (or webhook id)
+  "user": { … },              // author User, sometimes present
+  "member": { … },            // author Member in servers, sometimes present
+  "content": "text",          // optional
+  "attachments": [ File ],    // optional
+  "embeds": [ Embed ],        // optional
+  "mentions": ["user id"],    // optional
+  "replies": ["message id"],  // optional
+  "masquerade": { "name": "…", "avatar": "https://…", "colour": "#ff99cc" }, // optional
+  "edited": "2026-…",         // optional
+  "flags": 0                  // upstream values: 1 = SuppressNotifications, 2 = MentionsEveryone, 3 = MentionsOnline
+}
+```
+
+User: `_id`, `username`, `discriminator`, `display_name?`, `avatar?` (File),
+`bot?` (`{"owner": "<id>"}` when the user is a bot), `online?`, `status?`.
+
+Member: `_id: {"server": "<id>", "user": "<id>"}`, `joined_at`, `nickname?`,
+`avatar?`, `roles?: [role id]`, `timeout?`.
+
+Channel (`channel_type` discriminates):
+- `TextChannel`: `_id`, `server`, `name`, `description?`, `default_permissions?`
+  (`{"a": allow, "d": deny}`), `role_permissions?` (`{role id: {"a","d"}}`),
+  `voice?` (`{"max_users"?}` — present means the channel has voice), `nsfw?`.
+- `DirectMessage`: `_id`, `recipients: [2 ids]`, `active`.
+- `Group`: `_id`, `name`, `owner`, `recipients`, `permissions?`.
+
+File: `_id`, `tag`, `filename`, `content_type`, `size`, `metadata`. URL:
+`https://chat2.nyaasuki.com/autumn/{tag}/{_id}`.
+
+## 6. REST routes bots use most
+
+Message text uses Markdown. Mention a user with `<@user_id>`, a channel with
+`<#channel_id>`, a role with `<%role_id>`. Max content length 2000 **UTF-8
+bytes** (content + embed descriptions together) — about 666 Chinese characters.
+
+| Action | Route | Body / notes | Needs |
+| --- | --- | --- | --- |
+| Who am I | `GET /users/@me` | | |
+| Send message | `POST /channels/{channel}/messages` | `{"content"?, "replies"?: [{"id","mention":bool}], "embeds"?: [SendableEmbed], "masquerade"?, "attachments"?: [file id], "interactions"?: {"reactions": [emoji], "restrict_reactions": bool}}`; header `Idempotency-Key` optional | SendMessage (+SendEmbeds, UploadFiles, Masquerade) |
+| Edit own message | `PATCH /channels/{channel}/messages/{id}` | `{"content"?, "embeds"?}` | author only |
+| Delete message | `DELETE /channels/{channel}/messages/{id}` | | own, or ManageMessages |
+| Fetch messages | `GET /channels/{channel}/messages?limit=50&before=<id>&include_users=true` | | ReadMessageHistory |
+| React | `PUT /channels/{channel}/messages/{id}/reactions/{emoji}` | emoji = unicode or custom emoji id | React |
+| Fetch channel | `GET /channels/{channel}` | | ViewChannel |
+| Fetch server | `GET /servers/{server}` | | member |
+| Fetch members | `GET /servers/{server}/members` | → `{"members":[…],"users":[…]}` | member |
+| Fetch one member | `GET /servers/{server}/members/{user}` | | member |
+| Fetch user | `GET /users/{user}` | | |
+| Open DM | `GET /users/{user}/dm` | → DirectMessage channel | |
+| Create channel | `POST /servers/{server}/channels` | `{"type": "Text"｜"Voice", "name": 1–32, "description"?, "nsfw"?}` | ManageChannel |
+| Edit channel | `PATCH /channels/{channel}` | `{"name"?, "description"?, "nsfw"?}` | ManageChannel |
+| Delete channel | `DELETE /channels/{channel}` | | ManageChannel |
+| Default channel permissions | `PUT /channels/{channel}/permissions/default` | `{"permissions": {"allow": n, "deny": n}}` | ManagePermissions |
+| Role channel permissions | `PUT /channels/{channel}/permissions/{role}` | `{"permissions": {"allow": n, "deny": n}}` | ManagePermissions, role ranked below yours |
+
+SendableEmbed: `{"title"?, "description"?, "url"?, "icon_url"?, "colour"?: CSS colour, "media"?: file id}`.
+Max 5 embeds per message.
+
+## 7. Slash commands **[custom]**
+
+Users type `/` in the desktop client, pick a command, fill options and run it.
+Running a command posts **nothing** in the channel. The bot receives a
+`CommandInvoke` event and may answer with a normal message, a private reply
+only the caller sees, or both. The official web client does not show the
+command picker; there `/…` is sent as ordinary text.
+
+### 7.1 Register commands
+
+`PUT /bots/{bot_id}/commands` — bot token, or the owner's session. Replaces the
+whole list; `{"commands": []}` removes all. Returns the stored list.
+`GET /bots/{bot_id}/commands` returns it.
+
+```jsonc
+{
+  "commands": [
+    {
+      "name": "私密频道",               // 1–32 chars; letters/digits of any script, "_" or "-"; no upper case letters (any script); unique
+      "description": "开一个只有你们能看见的频道", // 1–100 chars
+      "options": [                        // optional, max 10, required ones first, names unique
+        {
+          "name": "成员",
+          "description": "谁能进",
+          "type": "user",                 // string | integer | boolean | user | channel | role
+          "required": true                // default false
+        },
+        {
+          "name": "分钟",
+          "description": "多久后关闭",
+          "type": "integer",
+          "choices": [                    // optional, max 25, only for string / integer; values unique, string values ≤ 100 chars
+            { "name": "30 分钟", "value": 30 },
+            { "name": "1 小时", "value": 60 }
+          ]
+        }
+      ],
+      "permissions": 1                    // optional channel permission bits the caller must have (§9); hidden otherwise; only known bits
+    }
+  ]
+}
+```
+
+Limits: 50 commands per bot. Invalid lists → `400 FailedValidation` with a
+message naming the problem.
+
+### 7.2 What clients see
+
+`GET /channels/{channel}/commands` (any user who can see the channel) →
+
+```json
+[ { "bot": "<bot id>", "commands": [ BotCommand, … ] } ]
+```
+
+Only bots that are in the channel and can see it **and send messages in it**
+are listed, and only commands whose `permissions` the caller has. A caller
+without SendMessage in the channel gets an empty list.
+
+### 7.3 Invocation
+
+The client calls `POST /channels/{channel}/commands`
+`{"bot": "<id>", "command": "<name>", "options": [{"name": "…", "value": …}]}`.
+The server checks, in order: caller is not a bot; caller has ViewChannel and
+SendMessage; bot is in the channel and can see it and send messages; command
+exists; caller has its `permissions`; options are valid (known names, given
+once, required present, right JSON type, value among `choices`, a `user` value
+is a member of the server / recipient of the DM, a `channel` value is in the
+same server **and the caller can see it**, a `role` value exists in the
+server); the bot is online (has a WebSocket open). Response
+`{"id": "<interaction id>"}`. Rate limit and slowmode: invoking shares the
+"send message" bucket (§10); slowmode is not applied.
+
+**What the server does not check:** whether the caller may *do* the thing with
+the member / channel / role they named (e.g. kick that member, close that
+channel). Check that in the bot before acting with the bot's own permissions,
+or the bot becomes a way around the permission system. `member.roles` in the
+event and `GET /servers/{server}/members/{user}` help with that.
+
+The bot then receives on its WebSocket:
+
+```jsonc
+{
+  "type": "CommandInvoke",
+  "id": "01J…",               // interaction id, valid 15 minutes
+  "command": "私密频道",
+  "options": [                 // validated, in the order the user gave them
+    { "name": "成员", "value": "01J…user id" },
+    { "name": "分钟", "value": 30 }
+  ],
+  "channel": "01J…",
+  "server": "01J…",           // absent in DMs / groups
+  "user": { User },            // who ran it
+  "member": { Member }         // absent in DMs / groups
+}
+```
+
+Value JSON types: `string`, `user`, `channel`, `role` → string; `integer` →
+number; `boolean` → true/false.
+
+A bot should answer within a few seconds; the client shows a "waiting" line
+and gives up after about 15 s. If the work takes long, send a private reply
+like "处理中…" first.
+
+Every WebSocket connection of the bot receives the event. Run one connection
+per bot, or deduplicate by interaction `id`.
+
+### 7.4 Private replies ("仅你可见")
+
+`POST /channels/{channel}/ephemeral` — bots only.
+
+```jsonc
+{
+  "interaction": "01J…",   // answer this invocation; user defaults to the caller
+  "user": "01J…",          // required when there is no interaction; must be able to see the channel
+  "content": "频道已开好：<#01J…>",
+  "embeds": [ { "title": "…", "description": "…", "colour": "#f5a3c7" } ] // no "media"
+}
+```
+
+Needs ViewChannel + SendMessage (+ SendEmbeds when used) in that channel. Same
+length limits as a normal message. No `masquerade`: private messages always
+show the bot's real name and avatar. Rate limit: shares the "send message"
+bucket (§10). Returns:
+
+```jsonc
+{ "message": Message, "interaction": "01J…"?, "command": "私密频道"? }
+```
+
+The target user gets the same object as a WebSocket event
+`{"type": "EphemeralMessage", "message": …, "interaction"?, "command"?}`.
+The message is never stored: it cannot be fetched, edited, deleted, replied
+to or reacted to, and it is gone after the user reloads. Without
+`interaction` a bot can still send proactive private notices (for example
+"this channel closes in 5 minutes") to anyone who can see the channel. The
+server logs every private message (bot, user, channel, no content).
+
+## 8. Errors
+
+Errors are JSON: `{"type": "<ErrorType>", …extra fields, "location"?}`.
+
+| HTTP | type | Meaning |
+| --- | --- | --- |
+| 400 | `FailedValidation` (`error`) | body or command list invalid; `error` says what |
+| 400 | `IsBot` / `IsNotBot` | route not for bots / only for bots |
+| 400 | `EmptyMessage`, `PayloadTooLarge`, `TooManyEmbeds` (`max`) | message body |
+| 400 | `InvalidOperation`, `InvalidProperty` | e.g. ephemeral without user, embed media in ephemeral |
+| 401 | `InvalidSession` | bad or reset token |
+| 403 | `MissingPermission` (`permission`) | the bot (or caller) lacks a channel permission; `permission` is its name, e.g. `"ManageChannel"` |
+| 403 | `NotElevated` | role ranked too high |
+| 404 | `NotFound`, `UnknownChannel`, `UnknownUser` | |
+| 404 | `UnknownCommand` **[custom]** | no such bot / command here |
+| 404 | `UnknownInteraction` **[custom]** | interaction expired (15 min), not this bot's, or another channel |
+| 429 | body `{"retry_after": <ms>}` | rate limited, see §10 |
+| 503 | `BotOffline` **[custom]** | the bot has no WebSocket connection |
+
+## 9. Permission bits (channel)
+
+Permission values are 64-bit integers; send them as JSON numbers.
+
+| Bit | Name | | Bit | Name |
+| --- | --- | --- | --- | --- |
+| 1<<0 | ManageChannel | | 1<<22 | SendMessage |
+| 1<<1 | ManageServer | | 1<<23 | ManageMessages |
+| 1<<2 | ManagePermissions | | 1<<24 | ManageWebhooks |
+| 1<<3 | ManageRole | | 1<<25 | InviteOthers |
+| 1<<4 | ManageCustomisation | | 1<<26 | SendEmbeds |
+| 1<<6 | KickMembers | | 1<<27 | UploadFiles |
+| 1<<7 | BanMembers | | 1<<28 | Masquerade |
+| 1<<8 | TimeoutMembers | | 1<<29 | React |
+| 1<<9 | AssignRoles | | 1<<30 | Connect (voice) |
+| 1<<10 | ChangeNickname | | 1<<31 | Speak |
+| 1<<11 | ManageNicknames | | 1<<32 | Video |
+| 1<<12 | ChangeAvatar | | 1<<33 | MuteMembers |
+| 1<<13 | RemoveAvatars | | 1<<34 | DeafenMembers |
+| 1<<20 | ViewChannel | | 1<<35 | MoveMembers |
+| 1<<21 | ReadMessageHistory | | 1<<36 | Listen |
+| | | | 1<<37 | MentionEveryone |
+| | | | 1<<38 | MentionRoles |
+| | | | 1<<39 | BypassSlowmode |
+| | | | 1<<40 | ViewAuditLogs |
+| | | | 1<<41 | UseExternalEmojis |
+
+How a member's channel permissions are computed (upstream order): server
+default permissions → channel `default_permissions` → each of the member's
+server roles (by rank) → channel
+`role_permissions` for those roles. Server owner has everything. Quirk: a
+server role that explicitly *allows* ViewChannel overrides a channel default
+that denies it; deny it in the channel's role permissions too if you need a
+hidden channel.
+
+## 10. Rate limits
+
+Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining`,
+`X-RateLimit-Reset-After` (ms) and `X-RateLimit-Bucket`. On 429 wait
+`Reset-After` (or the body's `retry_after`) and retry. Defaults: sending
+messages, running commands and private replies share one bucket, 7 per 7 s per
+user and channel; other channel routes 15 per 10 s; `/bots` routes 10 per 10 s. Slowmode applies
+to bots unless they have BypassSlowmode.
+
+## 11. Minimal bot (Node.js 22+, no dependencies)
+
+```js
+const TOKEN = process.env.BOT_TOKEN;
+const API = "https://chat2.nyaasuki.com/api";
+const WS = "wss://chat2.nyaasuki.com/ws";
+
+const api = (method, path, body) =>
+  fetch(API + path, {
+    method,
+    headers: { "X-Bot-Token": TOKEN, "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  }).then(async (r) => {
+    const data = r.status === 204 ? null : await r.json();
+    if (!r.ok) throw Object.assign(new Error(data?.type ?? r.status), { data });
+    return data;
+  });
+
+let me;
+await api("PUT", `/bots/${(me = await api("GET", "/users/@me"))._id}/commands`, {
+  commands: [{ name: "ping", description: "看看机器人在不在" }],
+});
+
+function connect(delay = 1000) {
+  const ws = new WebSocket(`${WS}?version=1&format=json`);
+  let timer;
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: "Authenticate", token: TOKEN }));
+    timer = setInterval(() => ws.send(JSON.stringify({ type: "Ping", data: Date.now() })), 20000);
+  };
+  ws.onclose = () => { clearInterval(timer); setTimeout(() => connect(Math.min(delay * 2, 60000)), delay); };
+  ws.onmessage = async ({ data }) => {
+    const event = JSON.parse(data);
+    for (const e of event.type === "Bulk" ? event.v : [event]) await handle(e).catch(console.error);
+  };
+}
+
+async function handle(e) {
+  if (e.type === "Ready") console.log("ready as", me.username);
+  if (e.type === "Message" && e.author !== me._id && e.content === "!ping")
+    await api("POST", `/channels/${e.channel}/messages`, { content: "pong", replies: [{ id: e._id, mention: false }] });
+  if (e.type === "CommandInvoke" && e.command === "ping")
+    await api("POST", `/channels/${e.channel}/ephemeral`, { interaction: e.id, content: "在的～（只有你能看到这条）" });
+}
+
+connect();
+```
