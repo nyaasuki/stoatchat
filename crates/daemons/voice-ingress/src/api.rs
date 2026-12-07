@@ -325,7 +325,9 @@ pub async fn ingress(
             let partial = update_voice_state_tracks(
                 &channel,
                 user_id,
-                event.event == "track_published" || event.event == "track_unmuted", // to avoid duplicating this entire case twice
+                // a track published while muted (e.g. the client's background music when it can't be heard yet)
+                // isn't live until it's unmuted
+                (event.event == "track_published" && !track.muted) || event.event == "track_unmuted", // to avoid duplicating this entire case twice
                 track.source,
                 track.r#type,
                 &track.name,
