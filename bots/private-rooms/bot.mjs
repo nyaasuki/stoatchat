@@ -228,6 +228,8 @@ function connect(wait = 1000) {
     if (done) return
     done = true
     clearInterval(beat)
+    // 摘掉旧连接的处理：换了新连接后，旧连接迟到的消息不再处理（免得同一个命令跑两次）
+    ws.onmessage = ws.onclose = ws.onopen = null
     try { ws.close() } catch { /* 已经关了 */ }
     setTimeout(() => connect(Math.min(wait * 2, 60_000)), wait)
   }
