@@ -251,6 +251,8 @@ impl From<crate::Channel> for Channel {
                 voice,
                 slowmode,
                 announcement,
+                forum,
+                post,
             } => Channel::TextChannel {
                 id,
                 server,
@@ -265,6 +267,8 @@ impl From<crate::Channel> for Channel {
                 voice: voice.map(|voice| voice.into()),
                 slowmode,
                 announcement,
+                forum,
+                post,
             },
         }
     }
@@ -321,6 +325,8 @@ impl From<Channel> for crate::Channel {
                 voice,
                 slowmode,
                 announcement,
+                forum,
+                post,
             } => crate::Channel::TextChannel {
                 id,
                 server,
@@ -335,6 +341,8 @@ impl From<Channel> for crate::Channel {
                 voice: voice.map(|voice| voice.into()),
                 slowmode,
                 announcement,
+                forum,
+                post,
             },
         }
     }
@@ -357,6 +365,8 @@ impl From<crate::PartialChannel> for PartialChannel {
             voice: value.voice.map(|voice| voice.into()),
             slowmode: value.slowmode,
             announcement: value.announcement,
+            forum: value.forum,
+            post: value.post,
         }
     }
 }
@@ -378,6 +388,8 @@ impl From<PartialChannel> for crate::PartialChannel {
             voice: value.voice.map(|voice| voice.into()),
             slowmode: value.slowmode,
             announcement: value.announcement,
+            forum: value.forum,
+            post: value.post,
         }
     }
 }

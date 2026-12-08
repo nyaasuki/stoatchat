@@ -1601,6 +1601,29 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
             .expect("Failed to update default_permissions");
     };
 
+    // Custom fork: forum post listing (posts of a forum by latest activity).
+    // Not a numbered migration so a future upstream revision 55 can't clash;
+    // createIndexes does nothing when the index already exists.
+    if let Err(error) = db
+        .db()
+        .run_command(doc! {
+            "createIndexes": "channels",
+            "indexes": [
+                {
+                    "key": {
+                        "post.forum": 1_i32,
+                        "last_message_id": -1_i32,
+                    },
+                    "name": "forum_posts_by_activity",
+                    "partialFilterExpression": { "post.forum": { "$exists": true } },
+                },
+            ]
+        })
+        .await
+    {
+        warn!("Failed to create forum post index: {error:?}");
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }

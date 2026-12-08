@@ -27,6 +27,7 @@ mod message_unreact;
 mod permissions_set;
 mod permissions_set_default;
 pub(crate) mod permissions_set_user;
+mod posts;
 mod voice_join;
 mod voice_stop_ring;
 mod voice_state_edit;
@@ -68,5 +69,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         commands::list_commands,
         commands::invoke_command,
         message_ephemeral::send_ephemeral,
+        posts::list_posts,
+        posts::create_post,
+        posts::edit_post,
     ]
 }

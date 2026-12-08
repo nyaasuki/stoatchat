@@ -62,6 +62,10 @@ async fn apply_user_override(
     next: Option<Override>,
 ) -> Result<Channel> {
     let mut channel = target.as_channel(db).await?;
+    // Custom fork: a post uses its forum's permissions; set them on the forum
+    if matches!(channel, revolt_database::Channel::TextChannel { post: Some(_), .. }) {
+        return Err(create_error!(InvalidOperation));
+    }
     let Channel::TextChannel {
         server: server_id,
         user_permissions,

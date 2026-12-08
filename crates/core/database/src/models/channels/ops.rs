@@ -7,6 +7,27 @@ use revolt_permissions::OverrideField;
 mod mongodb;
 mod reference;
 
+/// Which forum posts to list (custom fork)
+#[derive(Debug, Clone, Default)]
+pub struct PostQuery {
+    /// Forum channel id
+    pub forum: String,
+    /// Sort by creation (post id) instead of latest activity (last message id)
+    pub sort_created: bool,
+    /// Only posts with this tag id
+    pub tag: Option<String>,
+    /// Only posts whose title contains this text (case-insensitive)
+    pub title: Option<String>,
+    /// Only posts whose sort key is below this value
+    pub before: Option<String>,
+    /// Page size
+    pub limit: i64,
+    /// Posts whose last activity is older than this message id are hidden
+    pub hidden_before: Option<String>,
+    /// List the hidden posts instead of the active ones
+    pub hidden: bool,
+}
+
 #[async_trait]
 pub trait AbstractChannels: Sync + Send {
     /// Insert a new channel in the database
@@ -86,4 +107,21 @@ pub trait AbstractChannels: Sync + Send {
         channel_id: &str,
         message_id: Option<&str>,
     ) -> Result<()>;
+
+    /// Forum posts that have their first message, not pinned, newest first
+    /// (custom fork)
+    async fn fetch_posts(&self, query: &PostQuery) -> Result<Vec<Channel>>;
+
+    /// Pinned posts of a forum (custom fork)
+    async fn fetch_pinned_posts(&self, forum_id: &str) -> Result<Vec<Channel>>;
+
+    /// How many unpinned posts were last active before `before` (custom fork)
+    async fn count_hidden_posts(&self, forum_id: &str, before: &str) -> Result<u64>;
+
+    /// Every post of a forum, with or without messages (custom fork)
+    async fn fetch_all_posts(&self, forum_id: &str) -> Result<Vec<Channel>>;
+
+    /// Record a post's first message if it has none yet; true if it was set
+    /// (custom fork)
+    async fn set_post_first_message(&self, post_id: &str, message_id: &str) -> Result<bool>;
 }

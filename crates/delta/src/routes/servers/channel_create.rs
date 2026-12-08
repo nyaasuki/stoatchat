@@ -44,6 +44,14 @@ pub async fn create_server_channel(
         })
     })?;
 
+    // Custom fork: forum settings must make sense, and a forum is a text channel
+    if let Some(forum) = &data.forum {
+        if data.voice.is_some() || matches!(data.channel_type, v0::LegacyServerChannelType::Voice) {
+            return Err(create_error!(InvalidOperation));
+        }
+        crate::util::forum::validate_forum(forum)?;
+    }
+
     let mut server = server.as_server(db).await?;
     let mut query = DatabasePermissionQuery::new(db, &user).server(&server);
     let permissions = calculate_server_permissions(&mut query).await;
@@ -120,6 +128,8 @@ pub async fn create_server_channel(
                 voice: None,
                 slowmode: None,
                 announcement: false,
+                forum: None,
+                post: None,
             };
 
             let mut preview_query = DatabasePermissionQuery::new(db, &user)

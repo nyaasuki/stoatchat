@@ -136,7 +136,83 @@ auto_derived!(
                 serde(skip_serializing_if = "crate::if_false", default)
             )]
             announcement: bool,
+
+            /// Forum settings (custom fork): this channel is a forum, messages
+            /// are posted in its posts instead of the channel itself
+            #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+            forum: Option<ForumSettings>,
+
+            /// Post information (custom fork): this channel is a post in a forum.
+            /// Posts are not listed in `server.channels`; fetch them with
+            /// `GET /channels/{forum}/posts`. Permissions come from the forum.
+            #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+            post: Option<PostInfo>,
         },
+    }
+
+    /// Forum settings (custom fork)
+    #[derive(Default)]
+    pub struct ForumSettings {
+        /// Tags posts can carry (at most 20)
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub tags: Vec<ForumTag>,
+        /// Whether a new post must pick at least one tag
+        #[serde(default, skip_serializing_if = "crate::if_false")]
+        pub require_tag: bool,
+        /// Guidelines shown when writing a new post
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub guidelines: Option<String>,
+        /// Sort posts by creation instead of latest activity by default
+        #[serde(default, skip_serializing_if = "crate::if_false")]
+        pub sort_by_created: bool,
+        /// Show posts as a gallery by default
+        #[serde(default, skip_serializing_if = "crate::if_false")]
+        pub gallery: bool,
+        /// Reaction offered under the first message of every post
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub default_reaction: Option<String>,
+        /// Minutes without activity after which a post is hidden from the list
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub auto_hide: Option<u64>,
+    }
+
+    /// Forum tag (custom fork)
+    pub struct ForumTag {
+        /// Tag id, unique inside the forum
+        pub id: String,
+        /// Tag name
+        pub name: String,
+        /// Emoji shown before the name
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub emoji: Option<String>,
+        /// Only members who can manage messages may add or remove this tag
+        #[serde(default, skip_serializing_if = "crate::if_false")]
+        pub moderated: bool,
+    }
+
+    /// Post information (custom fork)
+    pub struct PostInfo {
+        /// Id of the forum this post is in
+        pub forum: String,
+        /// Post title
+        pub title: String,
+        /// Ids of the forum tags on this post
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub tags: Vec<String>,
+        /// Id of the user who started the post
+        pub author: String,
+        /// Pinned to the top of the forum
+        #[serde(default, skip_serializing_if = "crate::if_false")]
+        pub pinned: bool,
+        /// Closed: only members who can manage messages may still reply
+        #[serde(default, skip_serializing_if = "crate::if_false")]
+        pub closed: bool,
+        /// Id of the message marked as the answer
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub answer: Option<String>,
+        /// Id of the first message (the post body)
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub first_message: Option<String>,
     }
 
     /// Voice information for a channel
@@ -180,6 +256,10 @@ auto_derived!(
         pub slowmode: Option<u64>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub announcement: Option<bool>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub forum: Option<ForumSettings>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub post: Option<PostInfo>,
     }
 
     /// Optional fields on channel object
@@ -226,6 +306,9 @@ auto_derived!(
 
         /// Whether this is an announcement channel (custom fork)
         pub announcement: Option<bool>,
+
+        /// Forum settings (custom fork); only on forums, replaces the whole settings
+        pub forum: Option<ForumSettings>,
 
         /// Fields to remove from channel
         #[cfg_attr(feature = "serde", serde(default))]
@@ -289,6 +372,9 @@ auto_derived!(
         /// Whether this is an announcement channel (custom fork)
         #[serde(skip_serializing_if = "Option::is_none")]
         pub announcement: Option<bool>,
+        /// Make this a forum with these settings (custom fork)
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub forum: Option<ForumSettings>,
         /// Default permissions for everyone in the new channel (custom fork).
         /// Any of the three permission fields needs ManagePermissions; you can
         /// only allow or deny permissions you have, and you must still be able
@@ -320,6 +406,77 @@ auto_derived!(
     pub struct DataSetRolePermissions {
         /// Allow / deny values to set for this role
         pub permissions: Override,
+    }
+
+    /// New post in a forum (custom fork). Send the first message to the
+    /// returned channel afterwards; it becomes the post body.
+    #[cfg_attr(feature = "validator", derive(validator::Validate))]
+    pub struct DataCreatePost {
+        /// Post title
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 100)))]
+        pub title: String,
+        /// Forum tag ids
+        #[serde(default)]
+        #[cfg_attr(feature = "validator", validate(length(max = 5)))]
+        pub tags: Vec<String>,
+    }
+
+    /// Edit a post (custom fork)
+    #[derive(Default)]
+    #[cfg_attr(feature = "validator", derive(validator::Validate))]
+    pub struct DataEditPost {
+        /// New title (author or moderators)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 100)))]
+        pub title: Option<String>,
+        /// New tag ids (author or moderators; moderated tags need moderators)
+        #[cfg_attr(feature = "validator", validate(length(max = 5)))]
+        pub tags: Option<Vec<String>>,
+        /// Pin or unpin (moderators)
+        pub pinned: Option<bool>,
+        /// Close or reopen (moderators)
+        pub closed: Option<bool>,
+        /// Mark a message in this post as the answer (author or moderators)
+        pub answer: Option<String>,
+        /// Clear the answer (author or moderators)
+        #[serde(default)]
+        pub remove_answer: bool,
+    }
+
+    /// Query options for listing posts (custom fork)
+    #[cfg_attr(feature = "rocket", derive(FromForm))]
+    #[derive(Default)]
+    pub struct OptionsQueryPosts {
+        /// `activity` (default unless the forum says otherwise) or `created`
+        pub sort: Option<String>,
+        /// Only posts with this tag id
+        pub tag: Option<String>,
+        /// Only posts whose title contains this text
+        pub query: Option<String>,
+        /// Cursor: the `cursor` value of the last post of the previous page
+        pub before: Option<String>,
+        /// Page size, 1–50 (default 25)
+        pub limit: Option<i64>,
+        /// List the posts hidden for inactivity instead of the active ones
+        pub hidden: Option<bool>,
+    }
+
+    /// A page of forum posts (custom fork)
+    pub struct ForumPosts {
+        /// Pinned posts (first page only, not counted in the page size)
+        pub pinned: Vec<Channel>,
+        /// Posts in this page
+        pub posts: Vec<Channel>,
+        /// First messages of the returned posts
+        pub messages: Vec<super::Message>,
+        /// Authors of the posts and first messages
+        pub users: Vec<super::User>,
+        /// Server members of those authors
+        pub members: Vec<super::Member>,
+        /// Cursor for the next page, if there is one
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cursor: Option<String>,
+        /// How many posts are hidden for inactivity
+        pub hidden: u64,
     }
 
     /// Options when deleting a channel

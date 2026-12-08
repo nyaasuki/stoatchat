@@ -1,6 +1,6 @@
 use std::collections::hash_map::Entry;
 
-use super::AbstractChannels;
+use super::{AbstractChannels, PostQuery};
 use crate::util::ChunkedDatabaseGenerator;
 use crate::ReferenceDb;
 use crate::{Channel, FieldsChannel, PartialChannel};
@@ -280,5 +280,107 @@ impl AbstractChannels for ReferenceDb {
             _ => (),
         };
         Ok(())
+    }
+
+    async fn fetch_posts(&self, query: &PostQuery) -> Result<Vec<Channel>> {
+        let channels = self.channels.lock().await;
+        let key = |channel: &Channel| -> Option<String> {
+            match channel {
+                Channel::TextChannel {
+                    id, last_message_id, ..
+                } => {
+                    if query.sort_created {
+                        Some(id.clone())
+                    } else {
+                        last_message_id.clone()
+                    }
+                }
+                _ => None,
+            }
+        };
+        let mut posts: Vec<Channel> = channels
+            .values()
+            .filter(|channel| match channel {
+                Channel::TextChannel {
+                    post: Some(post),
+                    last_message_id,
+                    ..
+                } => {
+                    post.forum == query.forum
+                        && !post.pinned
+                        && post.first_message.is_some()
+                        && query.tag.as_ref().is_none_or(|tag| post.tags.contains(tag))
+                        && query.title.as_ref().is_none_or(|title| {
+                            post.title.to_lowercase().contains(&title.to_lowercase())
+                        })
+                        && query.hidden_before.as_ref().is_none_or(|threshold| {
+                            let active = last_message_id.as_deref().unwrap_or_default()
+                                >= threshold.as_str();
+                            active != query.hidden
+                        })
+                }
+                _ => false,
+            })
+            .filter(|channel| {
+                query
+                    .before
+                    .as_ref()
+                    .is_none_or(|before| key(channel).is_some_and(|k| &k < before))
+            })
+            .cloned()
+            .collect();
+        posts.sort_by_key(|channel| std::cmp::Reverse(key(channel)));
+        posts.truncate(query.limit.max(0) as usize);
+        Ok(posts)
+    }
+
+    async fn fetch_pinned_posts(&self, forum_id: &str) -> Result<Vec<Channel>> {
+        let channels = self.channels.lock().await;
+        let mut posts: Vec<Channel> = channels
+            .values()
+            .filter(|channel| {
+                matches!(channel, Channel::TextChannel { post: Some(post), .. } if post.forum == forum_id && post.pinned)
+            })
+            .cloned()
+            .collect();
+        posts.sort_by(|a, b| b.id().cmp(a.id()));
+        Ok(posts)
+    }
+
+    async fn count_hidden_posts(&self, forum_id: &str, before: &str) -> Result<u64> {
+        let channels = self.channels.lock().await;
+        Ok(channels
+            .values()
+            .filter(|channel| {
+                matches!(channel, Channel::TextChannel { post: Some(post), last_message_id, .. }
+                    if post.forum == forum_id && !post.pinned && post.first_message.is_some()
+                        && last_message_id.as_deref().unwrap_or_default() < before)
+            })
+            .count() as u64)
+    }
+
+    async fn fetch_all_posts(&self, forum_id: &str) -> Result<Vec<Channel>> {
+        let channels = self.channels.lock().await;
+        Ok(channels
+            .values()
+            .filter(|channel| {
+                matches!(channel, Channel::TextChannel { post: Some(post), .. } if post.forum == forum_id)
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn set_post_first_message(&self, post_id: &str, message_id: &str) -> Result<bool> {
+        let mut channels = self.channels.lock().await;
+        if let Some(Channel::TextChannel {
+            post: Some(post), ..
+        }) = channels.get_mut(post_id)
+        {
+            if post.first_message.is_none() {
+                post.first_message = Some(message_id.to_string());
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }

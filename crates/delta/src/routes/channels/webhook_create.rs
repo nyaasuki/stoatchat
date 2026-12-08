@@ -34,6 +34,14 @@ pub async fn create_webhook(
     })?;
 
     let channel = channel_id.as_channel(db).await?;
+    // Custom fork: no webhooks in forums or their posts
+    if matches!(
+        channel,
+        revolt_database::Channel::TextChannel { forum: Some(_), .. }
+            | revolt_database::Channel::TextChannel { post: Some(_), .. }
+    ) {
+        return Err(create_error!(InvalidOperation));
+    }
 
     if !matches!(channel, Channel::TextChannel { .. } | Channel::Group { .. }) {
         return Err(create_error!(InvalidOperation));

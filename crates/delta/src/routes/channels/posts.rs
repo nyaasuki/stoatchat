@@ -1,0 +1,742 @@
+//! Custom fork: forum posts.
+//!
+//! A post is a text channel with a `post` field. It is not in the server's
+//! channel list, uses its forum's permissions, and everything that happens in
+//! it is published on the forum's event topic.
+
+use std::collections::HashSet;
+use std::time::{Duration, SystemTime};
+
+use revolt_database::{
+    util::{permissions::DatabasePermissionQuery, reference::Reference},
+    Channel, Database, PartialChannel, PostQuery, User,
+};
+use revolt_models::v0;
+use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
+use revolt_result::{create_error, Result};
+use rocket::{serde::json::Json, State};
+use ulid::Ulid;
+use validator::Validate;
+
+use crate::util::forum::{forum_settings, post_info, validate_post_tags};
+
+fn failed(error: validator::ValidationErrors) -> revolt_result::Error {
+    create_error!(FailedValidation {
+        error: error.to_string()
+    })
+}
+
+/// # List Forum Posts
+///
+/// Fetch a page of posts in a forum, with their first messages and authors.
+#[openapi(tag = "Forums")]
+#[get("/<target>/posts?<options..>")]
+pub async fn list_posts(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    options: v0::OptionsQueryPosts,
+) -> Result<Json<v0::ForumPosts>> {
+    let forum = target.as_channel(db).await?;
+    let settings = forum_settings(&forum).ok_or_else(|| create_error!(InvalidOperation))?;
+
+    let mut query = DatabasePermissionQuery::new(db, &user).channel(&forum);
+    calculate_channel_permissions(&mut query)
+        .await
+        .throw_if_lacking_channel_permission(ChannelPermission::ReadMessageHistory)?;
+
+    let sort_created = match options.sort.as_deref() {
+        Some("created") => true,
+        Some("activity") => false,
+        None => settings.sort_by_created,
+        Some(_) => {
+            return Err(create_error!(FailedValidation {
+                error: "sort must be `activity` or `created`".to_string()
+            }))
+        }
+    };
+
+    let hidden_before = settings.auto_hide.map(|minutes| {
+        Ulid::from_datetime(SystemTime::now() - Duration::from_secs(minutes * 60)).to_string()
+    });
+
+    let first_page = options.before.is_none();
+    let listing_hidden = options.hidden.unwrap_or_default();
+    let limit = options.limit.unwrap_or(25).clamp(1, 50);
+    let filtered = options.tag.is_some() || options.query.is_some();
+
+    let posts = db
+        .fetch_posts(&PostQuery {
+            forum: forum.id().to_string(),
+            sort_created,
+            tag: options.tag.clone(),
+            title: options
+                .query
+                .as_ref()
+                .map(|text| text.trim().chars().take(100).collect::<String>())
+                .filter(|text| !text.is_empty()),
+            before: options.before.clone(),
+            limit,
+            hidden_before: hidden_before.clone(),
+            hidden: listing_hidden && hidden_before.is_some(),
+        })
+        .await?;
+
+    // Pinned posts sit on top of the first page of the normal list only
+    let pinned = if first_page && !listing_hidden && !filtered {
+        db.fetch_pinned_posts(forum.id()).await?
+    } else {
+        vec![]
+    };
+
+    let hidden = match &hidden_before {
+        Some(threshold) if first_page && !listing_hidden => {
+            db.count_hidden_posts(forum.id(), threshold).await?
+        }
+        _ => 0,
+    };
+
+    let cursor = if posts.len() as i64 == limit {
+        posts.last().and_then(|post| match post {
+            Channel::TextChannel {
+                id,
+                last_message_id,
+                ..
+            } => {
+                if sort_created {
+                    Some(id.clone())
+                } else {
+                    last_message_id.clone()
+                }
+            }
+            _ => None,
+        })
+    } else {
+        None
+    };
+
+    let first_ids: Vec<String> = pinned
+        .iter()
+        .chain(posts.iter())
+        .filter_map(|post| post_info(post).and_then(|info| info.first_message.clone()))
+        .collect();
+    let messages = if first_ids.is_empty() {
+        vec![]
+    } else {
+        db.fetch_messages_by_id(&first_ids).await?
+    };
+
+    let user_ids: Vec<String> = pinned
+        .iter()
+        .chain(posts.iter())
+        .filter_map(|post| post_info(post).map(|info| info.author.clone()))
+        .chain(messages.iter().map(|message| message.author.clone()))
+        .collect::<HashSet<String>>()
+        .into_iter()
+        .collect();
+
+    let users = User::fetch_many_ids_as_mutuals(db, &user, &user_ids).await?;
+    let members = match forum.server() {
+        Some(server) => db
+            .fetch_members(server, &user_ids)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        None => vec![],
+    };
+
+    Ok(Json(v0::ForumPosts {
+        pinned: pinned.into_iter().map(Into::into).collect(),
+        posts: posts.into_iter().map(Into::into).collect(),
+        messages: messages
+            .into_iter()
+            .map(|message| message.into_model(None, None))
+            .collect(),
+        users,
+        members,
+        cursor,
+        hidden,
+    }))
+}
+
+/// # Create Forum Post
+///
+/// Start a new post in a forum. Send its first message to the returned
+/// channel right after; posts without one are not listed.
+#[openapi(tag = "Forums")]
+#[post("/<target>/posts", data = "<data>")]
+pub async fn create_post(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    data: Json<v0::DataCreatePost>,
+) -> Result<Json<v0::Channel>> {
+    let data = data.into_inner();
+    data.validate().map_err(failed)?;
+
+    let forum = target.as_channel(db).await?;
+    let settings = forum_settings(&forum).ok_or_else(|| create_error!(InvalidOperation))?;
+
+    let mut query = DatabasePermissionQuery::new(db, &user).channel(&forum);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
+    let moderator = permissions.has_channel_permission(ChannelPermission::ManageMessages);
+
+    let title = data.title.trim().to_string();
+    if title.is_empty() {
+        return Err(create_error!(FailedValidation {
+            error: "title is empty".to_string()
+        }));
+    }
+    validate_post_tags(settings, &data.tags, &[], moderator)?;
+
+    let post = Channel::create_post(db, &forum, &user.id, title, data.tags).await?;
+    Ok(Json(post.into()))
+}
+
+/// # Edit Forum Post
+///
+/// Change a post's title, tags or answer (its author or moderators), or pin
+/// or close it (members who can manage messages).
+#[openapi(tag = "Forums")]
+#[patch("/<target>/post", data = "<data>")]
+pub async fn edit_post(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    data: Json<v0::DataEditPost>,
+) -> Result<Json<v0::Channel>> {
+    let data = data.into_inner();
+    data.validate().map_err(failed)?;
+
+    let mut channel = target.as_channel(db).await?;
+    let before = post_info(&channel)
+        .cloned()
+        .ok_or_else(|| create_error!(InvalidOperation))?;
+
+    let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    let moderator = permissions.has_channel_permission(ChannelPermission::ManageMessages);
+    let author = before.author == user.id;
+
+    let need_moderator = || -> Result<()> {
+        if moderator {
+            Ok(())
+        } else {
+            Err(create_error!(MissingPermission {
+                permission: "ManageMessages".to_string()
+            }))
+        }
+    };
+
+    let mut post = before.clone();
+    let mut name = None;
+
+    if data.title.is_some() || data.tags.is_some() || data.answer.is_some() || data.remove_answer {
+        if !author {
+            need_moderator()?;
+        }
+    }
+
+    if let Some(title) = data.title {
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return Err(create_error!(FailedValidation {
+                error: "title is empty".to_string()
+            }));
+        }
+        name = Some(title.chars().take(32).collect::<String>());
+        post.title = title;
+    }
+
+    if let Some(tags) = data.tags {
+        let forum = db.fetch_channel(&before.forum).await?;
+        let settings = forum_settings(&forum).ok_or_else(|| create_error!(InvalidOperation))?;
+        validate_post_tags(settings, &tags, &before.tags, moderator)?;
+        post.tags = tags;
+    }
+
+    if let Some(pinned) = data.pinned {
+        need_moderator()?;
+        post.pinned = pinned;
+    }
+
+    if let Some(closed) = data.closed {
+        need_moderator()?;
+        post.closed = closed;
+    }
+
+    if data.remove_answer {
+        post.answer = None;
+    } else if let Some(answer) = data.answer {
+        let message = db.fetch_message(&answer).await?;
+        if message.channel != channel.id() || message.system.is_some() {
+            return Err(create_error!(InvalidOperation));
+        }
+        post.answer = Some(answer);
+    }
+
+    if post == before {
+        return Ok(Json(channel.into()));
+    }
+
+    channel
+        .update(
+            db,
+            PartialChannel {
+                post: Some(post),
+                name,
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await?;
+
+    Ok(Json(channel.into()))
+}
+
+#[cfg(test)]
+mod test {
+    use std::time::{Duration, SystemTime};
+
+    use crate::{
+        rocket,
+        util::test::{PubSubTestHelper, TestHarness},
+    };
+    use revolt_database::{events::client::EventV1, Channel, Member};
+    use revolt_models::v0;
+    use revolt_permissions::ChannelPermission;
+    use rocket::http::{ContentType, Header, Status};
+    use serde_json::{json, Value};
+    use ulid::Ulid;
+
+    async fn call(
+        harness: &TestHarness,
+        method: &str,
+        url: String,
+        token: &str,
+        body: Option<Value>,
+    ) -> (Status, Value) {
+        let request = match method {
+            "GET" => harness.client.get(url),
+            "POST" => harness.client.post(url),
+            "PATCH" => harness.client.patch(url),
+            "PUT" => harness.client.put(url),
+            "DELETE" => harness.client.delete(url),
+            _ => unreachable!(),
+        }
+        .header(ContentType::JSON)
+        .header(Header::new("X-Session-Token", token.to_string()));
+        let request = match body {
+            Some(body) => request.body(body.to_string()),
+            None => request,
+        };
+        let response = request.dispatch().await;
+        let status = response.status();
+        let json = response.into_json::<Value>().await.unwrap_or(Value::Null);
+        (status, json)
+    }
+
+    fn id(value: &Value) -> String {
+        value["_id"].as_str().expect("_id").to_string()
+    }
+
+    /// Custom fork: forums, posts, post events on the forum topic, listing
+    /// with auto-hide, moderation, answers and cascade delete
+    #[rocket::async_test]
+    async fn forum_posts_lifecycle() {
+        let harness = TestHarness::new().await;
+        let (_, owner_session, owner) = harness.new_user().await;
+        let (_, member_session, member) = harness.new_user().await;
+        let (server, _) = harness.new_server(&owner).await;
+        Member::create(&harness.db, &server, &owner, None)
+            .await
+            .expect("owner member");
+        Member::create(&harness.db, &server, &member, None)
+            .await
+            .expect("member");
+        let owner_token = owner_session.token.as_str();
+        let member_token = member_session.token.as_str();
+
+        // A forum is a text channel with forum settings
+        let (status, forum) = call(
+            &harness,
+            "POST",
+            format!("/servers/{}/channels", server.id),
+            owner_token,
+            Some(json!({
+                "name": "论坛",
+                "forum": {
+                    "tags": [
+                        { "id": "q", "name": "提问" },
+                        { "id": "done", "name": "已解决", "moderated": true }
+                    ],
+                    "auto_hide": 60
+                }
+            })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        assert_eq!(forum["forum"]["auto_hide"], json!(60));
+        let forum_id = id(&forum);
+
+        // Bad settings are refused
+        let (status, _) = call(
+            &harness,
+            "PATCH",
+            format!("/channels/{forum_id}"),
+            owner_token,
+            Some(json!({ "forum": { "auto_hide": 5 } })),
+        )
+        .await;
+        assert_eq!(status, Status::BadRequest);
+
+        // Nobody posts messages straight into the forum
+        let (status, _) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/messages"),
+            member_token,
+            Some(json!({ "content": "hi" })),
+        )
+        .await;
+        assert_eq!(status, Status::BadRequest);
+
+        // Members can't put a moderated tag on their post
+        let (status, _) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            Some(json!({ "title": "好了", "tags": ["done"] })),
+        )
+        .await;
+        assert_eq!(status, Status::Forbidden);
+
+        let (status, post) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            Some(json!({ "title": "  怎么开房？  ", "tags": ["q"] })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        assert_eq!(post["post"]["title"], json!("怎么开房？"));
+        assert_eq!(post["post"]["forum"], json!(forum_id));
+        let post_id = id(&post);
+
+        // Posts are not in the server's channel list
+        let stored_server = harness.db.fetch_server(&server.id).await.expect("server");
+        assert!(stored_server.channels.contains(&forum_id));
+        assert!(!stored_server.channels.contains(&post_id));
+
+        // Messages in a post are published on the forum's topic
+        let mut forum_events = PubSubTestHelper::new(&forum_id).await;
+        let (status, first) = call(
+            &harness,
+            "POST",
+            format!("/channels/{post_id}/messages"),
+            member_token,
+            Some(json!({ "content": "在哪里开房？" })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        let first_id = id(&first);
+        let post_for_event = post_id.clone();
+        forum_events
+            .wait_for_event(|event| {
+                matches!(event, EventV1::Message(v0::Message { channel, .. }) if channel == &post_for_event)
+            })
+            .await;
+
+        // The first message became the post body
+        let stored = harness.db.fetch_channel(&post_id).await.expect("post");
+        let Channel::TextChannel {
+            post: Some(info), ..
+        } = &stored
+        else {
+            panic!("not a post")
+        };
+        assert_eq!(info.first_message.as_deref(), Some(first_id.as_str()));
+
+        // A second post that has been quiet for two hours
+        let (_, old) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            Some(json!({ "title": "旧帖子", "tags": ["q"] })),
+        )
+        .await;
+        let old_id = id(&old);
+        call(
+            &harness,
+            "POST",
+            format!("/channels/{old_id}/messages"),
+            member_token,
+            Some(json!({ "content": "很久以前" })),
+        )
+        .await;
+        let long_ago =
+            Ulid::from_datetime(SystemTime::now() - Duration::from_secs(2 * 3600)).to_string();
+        harness
+            .db
+            .update_last_messsage_id(&old_id, Some(&long_ago))
+            .await
+            .unwrap();
+        harness
+            .db
+            .update_last_messsage_id(&post_id, Some(&first_id))
+            .await
+            .unwrap();
+
+        let (status, list) = call(
+            &harness,
+            "GET",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            None,
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        let listed: Vec<String> = list["posts"].as_array().unwrap().iter().map(id).collect();
+        assert_eq!(listed, vec![post_id.clone()]);
+        assert_eq!(list["hidden"], json!(1));
+        assert_eq!(list["messages"][0]["_id"], json!(first_id));
+
+        let (_, hidden) = call(
+            &harness,
+            "GET",
+            format!("/channels/{forum_id}/posts?hidden=true"),
+            member_token,
+            None,
+        )
+        .await;
+        let listed: Vec<String> = hidden["posts"].as_array().unwrap().iter().map(id).collect();
+        assert_eq!(listed, vec![old_id.clone()]);
+
+        let (_, searched) = call(
+            &harness,
+            "GET",
+            format!("/channels/{forum_id}/posts?query=%E5%BC%80%E6%88%BF"),
+            member_token,
+            None,
+        )
+        .await;
+        assert_eq!(searched["posts"].as_array().unwrap().len(), 1);
+
+        // The author edits the title; only moderators pin and close
+        let (status, edited) = call(
+            &harness,
+            "PATCH",
+            format!("/channels/{post_id}/post"),
+            member_token,
+            Some(json!({ "title": "怎么用 /开房" })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        assert_eq!(edited["post"]["title"], json!("怎么用 /开房"));
+
+        let (status, _) = call(
+            &harness,
+            "PATCH",
+            format!("/channels/{post_id}/post"),
+            member_token,
+            Some(json!({ "pinned": true })),
+        )
+        .await;
+        assert_eq!(status, Status::Forbidden);
+
+        let (status, _) = call(
+            &harness,
+            "PATCH",
+            format!("/channels/{post_id}/post"),
+            owner_token,
+            Some(json!({ "pinned": true, "closed": true })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+
+        let (_, list) = call(
+            &harness,
+            "GET",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            None,
+        )
+        .await;
+        assert_eq!(id(&list["pinned"][0]), post_id);
+        assert!(list["posts"].as_array().unwrap().is_empty());
+
+        // Closed: the member can't reply any more, moderators still can
+        let (status, _) = call(
+            &harness,
+            "POST",
+            format!("/channels/{post_id}/messages"),
+            member_token,
+            Some(json!({ "content": "还在吗" })),
+        )
+        .await;
+        assert_eq!(status, Status::Forbidden);
+
+        let (status, reply) = call(
+            &harness,
+            "POST",
+            format!("/channels/{post_id}/messages"),
+            owner_token,
+            Some(json!({ "content": "在聊天框输入 /开房" })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        let reply_id = id(&reply);
+
+        // The author marks the answer; deleting that message clears it
+        let (status, answered) = call(
+            &harness,
+            "PATCH",
+            format!("/channels/{post_id}/post"),
+            member_token,
+            Some(json!({ "answer": reply_id })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        assert_eq!(answered["post"]["answer"], json!(reply_id));
+
+        // A message from another channel can't be the answer
+        let (status, _) = call(
+            &harness,
+            "PATCH",
+            format!("/channels/{old_id}/post"),
+            member_token,
+            Some(json!({ "answer": reply_id })),
+        )
+        .await;
+        assert_eq!(status, Status::BadRequest);
+
+        let (status, _) = call(
+            &harness,
+            "DELETE",
+            format!("/channels/{post_id}/messages/{reply_id}"),
+            owner_token,
+            None,
+        )
+        .await;
+        assert_eq!(status, Status::NoContent);
+        let stored = harness.db.fetch_channel(&post_id).await.expect("post");
+        assert!(matches!(
+            stored,
+            Channel::TextChannel { post: Some(ref info), .. } if info.answer.is_none()
+        ));
+
+        // A post has no permissions of its own
+        let (status, _) = call(
+            &harness,
+            "PUT",
+            format!("/channels/{post_id}/permissions/default"),
+            owner_token,
+            Some(json!({ "permissions": { "allow": 0, "deny": 0 } })),
+        )
+        .await;
+        assert_eq!(status, Status::BadRequest);
+
+        // Hiding the forum hides its posts
+        let (status, _) = call(
+            &harness,
+            "PUT",
+            format!("/channels/{forum_id}/permissions/default"),
+            owner_token,
+            Some(json!({ "permissions": { "allow": 0, "deny": ChannelPermission::ViewChannel as u64 } })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        let (status, _) = call(
+            &harness,
+            "GET",
+            format!("/channels/{post_id}"),
+            member_token,
+            None,
+        )
+        .await;
+        assert_ne!(status, Status::Ok);
+        let (status, _) = call(
+            &harness,
+            "GET",
+            format!("/channels/{post_id}/messages"),
+            member_token,
+            None,
+        )
+        .await;
+        assert_ne!(status, Status::Ok);
+
+        // Deleting the forum deletes its posts
+        let (status, _) = call(
+            &harness,
+            "DELETE",
+            format!("/channels/{forum_id}"),
+            owner_token,
+            None,
+        )
+        .await;
+        assert_eq!(status, Status::NoContent);
+        assert!(harness.db.fetch_channel(&post_id).await.is_err());
+        assert!(harness.db.fetch_channel(&old_id).await.is_err());
+    }
+
+    /// Custom fork: authors may delete their own post, others need ManageMessages
+    #[rocket::async_test]
+    async fn forum_post_delete_rights() {
+        let harness = TestHarness::new().await;
+        let (_, owner_session, owner) = harness.new_user().await;
+        let (_, author_session, author) = harness.new_user().await;
+        let (_, other_session, other) = harness.new_user().await;
+        let (server, _) = harness.new_server(&owner).await;
+        for user in [&owner, &author, &other] {
+            Member::create(&harness.db, &server, user, None)
+                .await
+                .expect("member");
+        }
+
+        let (_, forum) = call(
+            &harness,
+            "POST",
+            format!("/servers/{}/channels", server.id),
+            owner_session.token.as_str(),
+            Some(json!({ "name": "论坛", "forum": {} })),
+        )
+        .await;
+        let forum_id = id(&forum);
+        let (_, post) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            author_session.token.as_str(),
+            Some(json!({ "title": "我的帖子" })),
+        )
+        .await;
+        let post_id = id(&post);
+
+        let (status, _) = call(
+            &harness,
+            "DELETE",
+            format!("/channels/{post_id}"),
+            other_session.token.as_str(),
+            None,
+        )
+        .await;
+        assert_eq!(status, Status::Forbidden);
+
+        let (status, _) = call(
+            &harness,
+            "DELETE",
+            format!("/channels/{post_id}"),
+            author_session.token.as_str(),
+            None,
+        )
+        .await;
+        assert_eq!(status, Status::NoContent);
+        assert!(harness.db.fetch_channel(&post_id).await.is_err());
+    }
+}

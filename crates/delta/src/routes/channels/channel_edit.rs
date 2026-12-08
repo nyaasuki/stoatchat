@@ -47,6 +47,7 @@ pub async fn edit(
         && data.voice.is_none()
         && data.slowmode.is_none()
         && data.announcement.is_none()
+        && data.forum.is_none()
         && data.remove.is_empty()
     {
         return Ok(Json(channel.into()));
@@ -235,8 +236,39 @@ pub async fn edit(
             voice,
             slowmode,
             announcement,
+            forum,
+            post,
             ..
         } => {
+            // Custom fork: a post only takes slowmode and age restriction here;
+            // its title and tags are edited with PATCH /channels/{id}/post
+            if post.is_some()
+                && (data.name.is_some()
+                    || data.description.is_some()
+                    || data.icon.is_some()
+                    || data.voice.is_some()
+                    || data.announcement.is_some()
+                    || data.forum.is_some()
+                    || data
+                        .remove
+                        .iter()
+                        .any(|field| !matches!(field, v0::FieldsChannel::Slowmode)))
+            {
+                return Err(create_error!(InvalidOperation));
+            }
+
+            // Custom fork: forum settings only on forums (a channel can't
+            // become a forum later), and forums are not voice / announcement
+            if let Some(new_forum) = &data.forum {
+                if forum.is_none() {
+                    return Err(create_error!(InvalidOperation));
+                }
+                crate::util::forum::validate_forum(new_forum)?;
+            }
+            if forum.is_some() && (data.voice.is_some() || data.announcement == Some(true)) {
+                return Err(create_error!(InvalidOperation));
+            }
+
             // Custom fork: voice channels can't be announcement channels
             if data.announcement == Some(true)
                 && (voice.is_some() || data.voice.is_some())
@@ -302,6 +334,11 @@ pub async fn edit(
             if let Some(new_announcement) = data.announcement {
                 *announcement = new_announcement;
                 partial.announcement = Some(new_announcement);
+            }
+
+            if let Some(new_forum) = data.forum {
+                *forum = Some(new_forum.clone());
+                partial.forum = Some(new_forum);
             }
         }
         _ => return Err(create_error!(InvalidOperation)),
