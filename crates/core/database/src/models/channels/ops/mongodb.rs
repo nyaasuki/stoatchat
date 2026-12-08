@@ -491,6 +491,34 @@ impl AbstractChannels for MongoDb {
             .map(|result| result.modified_count > 0)
             .map_err(|_| create_database_error!("update_one", "channels"))
     }
+
+    async fn count_post_messages(
+        &self,
+        post_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, u64>> {
+        #[derive(serde::Deserialize)]
+        struct Count {
+            #[serde(rename = "_id")]
+            channel: String,
+            n: i64,
+        }
+
+        let mut cursor = self
+            .col::<Document>("messages")
+            .aggregate(vec![
+                doc! { "$match": { "channel": { "$in": post_ids } } },
+                doc! { "$group": { "_id": "$channel", "n": { "$sum": 1 } } },
+            ])
+            .await
+            .map_err(|_| create_database_error!("aggregate", "messages"))?
+            .with_type::<Count>();
+
+        let mut counts = std::collections::HashMap::new();
+        while let Some(Ok(item)) = cursor.next().await {
+            counts.insert(item.channel, item.n.max(0) as u64);
+        }
+        Ok(counts)
+    }
 }
 
 impl MongoDb {

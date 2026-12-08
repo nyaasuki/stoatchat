@@ -124,4 +124,10 @@ pub trait AbstractChannels: Sync + Send {
     /// Record a post's first message if it has none yet; true if it was set
     /// (custom fork)
     async fn set_post_first_message(&self, post_id: &str, message_id: &str) -> Result<bool>;
+
+    /// Number of messages in each of these posts (custom fork)
+    async fn count_post_messages(
+        &self,
+        post_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, u64>>;
 }

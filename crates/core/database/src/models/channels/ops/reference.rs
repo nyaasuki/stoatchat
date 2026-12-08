@@ -383,4 +383,18 @@ impl AbstractChannels for ReferenceDb {
         }
         Ok(false)
     }
+
+    async fn count_post_messages(
+        &self,
+        post_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, u64>> {
+        let messages = self.messages.lock().await;
+        let mut counts = std::collections::HashMap::new();
+        for message in messages.values() {
+            if post_ids.contains(&message.channel) {
+                *counts.entry(message.channel.clone()).or_insert(0) += 1;
+            }
+        }
+        Ok(counts)
+    }
 }

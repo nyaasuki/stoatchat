@@ -521,10 +521,13 @@ impl State {
                 let id = channel.id().to_string();
                 let channel: Channel = channel.clone().into();
 
-                // Custom fork: a forum post arrives on its forum's topic. It is
-                // not cached or subscribed to; the client fetches posts itself.
+                // Custom fork: a forum post is not sent as ChannelCreate at all.
+                // Older clients would add it to the server's channel list. New
+                // clients learn about it from the ChannelUpdate (with `post`)
+                // that goes out on the forum's topic when its first message is
+                // sent, and fetch posts themselves.
                 if revolt_database::util::topic::post_forum(&channel).is_some() {
-                    return true;
+                    return false;
                 }
 
                 // Custom fork: a server channel can be created already hidden

@@ -135,6 +135,21 @@ pub async fn list_posts(
         .into_iter()
         .collect();
 
+    let post_ids: Vec<String> = pinned
+        .iter()
+        .chain(posts.iter())
+        .map(|post| post.id().to_string())
+        .collect();
+    let replies = if post_ids.is_empty() {
+        Default::default()
+    } else {
+        db.count_post_messages(&post_ids)
+            .await?
+            .into_iter()
+            .map(|(id, n)| (id, n.saturating_sub(1)))
+            .collect()
+    };
+
     let users = User::fetch_many_ids_as_mutuals(db, &user, &user_ids).await?;
     let members = match forum.server() {
         Some(server) => db
@@ -157,6 +172,7 @@ pub async fn list_posts(
         members,
         cursor,
         hidden,
+        replies,
     }))
 }
 
@@ -462,6 +478,17 @@ mod test {
         };
         assert_eq!(info.first_message.as_deref(), Some(first_id.as_str()));
 
+        // A reply (counted in the list, not the body)
+        let (status, _) = call(
+            &harness,
+            "POST",
+            format!("/channels/{post_id}/messages"),
+            member_token,
+            Some(json!({ "content": "服务姬 /开房" })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+
         // A second post that has been quiet for two hours
         let (_, old) = call(
             &harness,
@@ -506,6 +533,7 @@ mod test {
         assert_eq!(listed, vec![post_id.clone()]);
         assert_eq!(list["hidden"], json!(1));
         assert_eq!(list["messages"][0]["_id"], json!(first_id));
+        assert_eq!(list["replies"][&post_id], json!(1));
 
         let (_, hidden) = call(
             &harness,

@@ -477,6 +477,9 @@ auto_derived!(
         pub cursor: Option<String>,
         /// How many posts are hidden for inactivity
         pub hidden: u64,
+        /// Number of replies (messages after the first) in each returned post
+        #[serde(default)]
+        pub replies: std::collections::HashMap<String, u64>,
     }
 
     /// Options when deleting a channel
