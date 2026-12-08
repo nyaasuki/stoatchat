@@ -340,6 +340,12 @@ auto_derived!(
         pub recipients: Option<Vec<String>>,
     }
 
+    /// Change your own voice state in the call you are connected to
+    pub struct DataEditVoiceState {
+        /// Whether you can hear the call (false while you have deafened yourself)
+        pub is_receiving: Option<bool>,
+    }
+
     pub struct ChannelSlowmode {
         pub channel_id: String,
         pub duration: u64,
