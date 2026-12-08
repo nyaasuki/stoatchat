@@ -1,7 +1,9 @@
 use revolt_database::{
     events::client::EventV1,
     util::reference::Reference,
-    voice::{get_voice_state, update_voice_state, UserVoiceChannel, VoiceClient},
+    voice::{
+        get_voice_state, is_in_voice_channel, update_voice_state, UserVoiceChannel, VoiceClient,
+    },
     Database, User,
 };
 use revolt_models::v0::{self, PartialUserVoiceState};
@@ -37,6 +39,13 @@ pub async fn edit_voice_state(
     }
 
     let user_voice_channel = UserVoiceChannel::from_channel(&channel);
+
+    // Voice state keys are `user:server` in servers, so they also read back while you're in
+    // another voice channel of the same server: check you're in this one first.
+    if !is_in_voice_channel(&user.id, &user_voice_channel).await? {
+        return Err(create_error!(NotConnected));
+    }
+
     let Some(state) = get_voice_state(&user_voice_channel, &user.id).await? else {
         return Err(create_error!(NotConnected));
     };
