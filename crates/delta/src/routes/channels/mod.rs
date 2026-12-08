@@ -29,6 +29,7 @@ mod permissions_set_default;
 pub(crate) mod permissions_set_user;
 mod voice_join;
 mod voice_stop_ring;
+mod voice_state_edit;
 mod webhook_create;
 mod webhook_fetch_all;
 
@@ -54,6 +55,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         group_remove_member::remove_member,
         voice_join::call,
         voice_stop_ring::stop_ring,
+        voice_state_edit::edit_voice_state,
         permissions_set::set_role_permissions,
         permissions_set_default::set_default_channel_permissions,
         permissions_set_user::set_user_permissions,
