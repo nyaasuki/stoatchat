@@ -3,17 +3,19 @@ use livekit_protocol::{TrackSource, TrackType};
 use revolt_database::{
     events::client::EventV1,
     iso8601_timestamp::{Duration, Timestamp},
+    util::permissions::perms,
     util::reference::Reference,
     voice::{
         create_voice_state, delete_channel_voice_state, delete_voice_state,
         get_call_notification_recipients, get_user_moved_from_voice, get_user_moved_to_voice,
-        get_voice_channel_members, set_channel_call_started_system_message,
-        take_channel_call_started_system_message, update_voice_state_tracks, RoomMetadata,
-        UserVoiceChannel, VoiceClient, BGM_TRACK_NAME,
+        get_voice_channel_members, participant_permission, set_channel_call_started_system_message,
+        take_channel_call_started_system_message, track_kind_matches_source,
+        update_voice_state_tracks, RoomMetadata, UserVoiceChannel, VoiceClient, BGM_TRACK_NAME,
     },
     Channel, Database, PartialMessage, SystemMessage, AMQP,
 };
 use revolt_models::v0;
+use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
 use revolt_result::{Result, ToRevoltError};
 use rocket::{post, State};
 use rocket_empty::EmptyResponse;
@@ -74,6 +76,46 @@ pub async fn ingress(
 
             let channel = Reference::from_unchecked(channel_id).as_channel(db).await?;
 
+            // A join token stays usable for its 10 second lifetime plus LiveKit's ~60 second
+            // expiry leeway, and LiveKit lets it in without asking us. Re-check the member's
+            // permissions now, so a token issued before a ban, kick, lost Connect, timeout or
+            // role change can't bring the old grants back in.
+            let moved_from = get_user_moved_to_voice(channel_id, user_id).await?;
+            let user = Reference::from_unchecked(user_id).as_user(db).await?;
+            let mut query = perms(db, &user).channel(&channel);
+            let permissions = calculate_channel_permissions(&mut query).await;
+
+            // Members moved by a moderator only need the moderator's Connect (see member_edit),
+            // so they're let in; everyone else must still be allowed to connect.
+            if moved_from.is_none()
+                && !permissions.has_channel_permission(ChannelPermission::Connect)
+            {
+                log::info!(
+                    "Removing {user_id} from {channel_id}: joined with a token for a call they may no longer connect to"
+                );
+                let _ = voice_client.remove_user(node, user_id, channel_id).await;
+
+                return Ok(EmptyResponse);
+            };
+
+            // Same grants as a fresh token. LiveKit drops any track the old grants already let
+            // through that the current ones don't allow.
+            let limits = user.limits().await;
+            if let Err(error) = voice_client
+                .update_permissions(
+                    node,
+                    &user,
+                    channel_id,
+                    participant_permission(&limits, permissions),
+                )
+                .await
+            {
+                log::warn!(
+                    "Could not refresh voice permissions for {user_id} in {channel_id}: {error:?}"
+                );
+                revolt_config::capture_error(&error);
+            };
+
             let joined_at = Timestamp::UNIX_EPOCH
                 .checked_add(Duration::seconds(event.created_at))
                 .unwrap();
@@ -81,7 +123,7 @@ pub async fn ingress(
             let voice_state = create_voice_state(&voice_channel, user_id, joined_at).await?;
 
             // Only publish one event when a user is moved from one channel to another.
-            if let Some(moved_from) = get_user_moved_to_voice(channel_id, user_id).await? {
+            if let Some(moved_from) = moved_from {
                 EventV1::VoiceChannelMove {
                     user: user_id.to_string(),
                     from: moved_from.id,
@@ -102,7 +144,6 @@ pub async fn ingress(
             let participants = voice_client.get_room_participants(node, channel_id).await?;
 
             if participants.len() == 1 {
-                let user = Reference::from_unchecked(user_id).as_user(db).await?;
                 let message_id = Ulid::from_datetime(
                     Timestamp::UNIX_EPOCH
                         .checked_add(Duration::seconds(event.created_at))
@@ -290,6 +331,18 @@ pub async fn ingress(
 
                 if track.r#type == TrackType::Data as i32 {
                     log::debug!("User published data");
+                    disconnect = true;
+                };
+
+                // LiveKit only checks the source label, not whether the track really is audio or
+                // video: e.g. video sent as "microphone" would only need Speak. Our clients never
+                // do this, so it's a modified client.
+                if !track_kind_matches_source(track.source, track.r#type) {
+                    log::info!(
+                        "User {user_id} published a track whose kind ({}) doesn't match its source ({})",
+                        track.r#type,
+                        track.source
+                    );
                     disconnect = true;
                 };
 
