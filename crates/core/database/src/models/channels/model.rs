@@ -122,6 +122,10 @@ auto_derived!(
             /// The channel's slowmode delay in seconds
             #[serde(skip_serializing_if = "Option::is_none")]
             slowmode: Option<u64>,
+
+            /// Whether this is an announcement channel (custom fork)
+            #[serde(skip_serializing_if = "crate::if_false", default)]
+            announcement: bool,
         },
     }
 
@@ -162,6 +166,8 @@ auto_derived!(
         pub voice: Option<VoiceInformation>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub slowmode: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub announcement: Option<bool>,
     }
 
     /// Optional fields on channel object
@@ -241,6 +247,8 @@ impl Channel {
                 role_permissions: role_permissions.clone(),
                 user_permissions: user_permissions.clone(),
                 nsfw: data.nsfw.unwrap_or(false),
+                // Custom fork: a text channel that also carries voice info is a voice channel, never an announcement channel
+                announcement: data.announcement.unwrap_or(false) && data.voice.is_none(),
                 voice: data.voice.map(|voice| voice.into()),
                 slowmode: None,
             },
@@ -257,6 +265,7 @@ impl Channel {
                 nsfw: data.nsfw.unwrap_or(false),
                 voice: Some(data.voice.unwrap_or_default().into()),
                 slowmode: None,
+                announcement: false,
             },
         };
 
@@ -701,6 +710,7 @@ impl Channel {
                 role_permissions,
                 user_permissions,
                 voice,
+                announcement,
                 ..
             } => {
                 if let Some(v) = partial.name {
@@ -733,6 +743,10 @@ impl Channel {
 
                 if let Some(v) = partial.voice {
                     voice.replace(v);
+                }
+
+                if let Some(v) = partial.announcement {
+                    *announcement = v;
                 }
             }
         }
@@ -810,6 +824,7 @@ impl Channel {
                 nsfw,
                 voice,
                 slowmode,
+                announcement,
                 ..
             } => {
                 if partial.name.is_some() {
@@ -852,6 +867,10 @@ impl Channel {
 
                 if partial.slowmode.is_some() {
                     before.slowmode = *slowmode;
+                }
+
+                if partial.announcement.is_some() {
+                    before.announcement = Some(*announcement);
                 }
             }
         }

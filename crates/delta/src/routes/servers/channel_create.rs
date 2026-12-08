@@ -119,6 +119,7 @@ pub async fn create_server_channel(
                 nsfw: false,
                 voice: None,
                 slowmode: None,
+                announcement: false,
             };
 
             let mut preview_query = DatabasePermissionQuery::new(db, &user)

@@ -126,6 +126,16 @@ auto_derived!(
             /// The channel's slowmode delay in seconds
             #[serde(skip_serializing_if = "Option::is_none")]
             slowmode: Option<u64>,
+
+            /// Whether this is an announcement channel (custom fork).
+            ///
+            /// Only a marker for clients (icon, default notification level,
+            /// read-only hint); who may post is still decided by permissions.
+            #[cfg_attr(
+                feature = "serde",
+                serde(skip_serializing_if = "crate::if_false", default)
+            )]
+            announcement: bool,
         },
     }
 
@@ -168,6 +178,8 @@ auto_derived!(
         pub voice: Option<VoiceInformation>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub slowmode: Option<u64>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub announcement: Option<bool>,
     }
 
     /// Optional fields on channel object
@@ -211,6 +223,9 @@ auto_derived!(
         /// The channel's slow mode delay in seconds, up to 6 hours
         #[cfg_attr(feature = "validator", validate(range(min = 0, max = 21600)))]
         pub slowmode: Option<u64>,
+
+        /// Whether this is an announcement channel (custom fork)
+        pub announcement: Option<bool>,
 
         /// Fields to remove from channel
         #[cfg_attr(feature = "serde", serde(default))]
@@ -271,6 +286,9 @@ auto_derived!(
         /// Voice Information for when this channel is also a voice channel
         #[serde(skip_serializing_if = "Option::is_none")]
         pub voice: Option<VoiceInformation>,
+        /// Whether this is an announcement channel (custom fork)
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub announcement: Option<bool>,
         /// Default permissions for everyone in the new channel (custom fork).
         /// Any of the three permission fields needs ManagePermissions; you can
         /// only allow or deny permissions you have, and you must still be able
