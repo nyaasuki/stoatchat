@@ -105,6 +105,7 @@ mod test {
                 archived: None,
                 voice: None,
                 slowmode: None,
+                announcement: None,
                 remove: Vec::new(),
             })
             .dispatch()
@@ -127,6 +128,7 @@ mod test {
                 archived: None,
                 voice: None,
                 slowmode: None,
+                announcement: None,
                 remove: Vec::new(),
             })
             .dispatch()

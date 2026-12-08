@@ -273,6 +273,7 @@ mod test {
             last_message_id: None,
             voice: None,
             slowmode: None,
+            announcement: None,
         };
         locked_channel
             .update(&harness.db, partial, vec![])

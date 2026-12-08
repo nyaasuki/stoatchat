@@ -46,6 +46,7 @@ pub async fn edit(
         && data.owner.is_none()
         && data.voice.is_none()
         && data.slowmode.is_none()
+        && data.announcement.is_none()
         && data.remove.is_empty()
     {
         return Ok(Json(channel.into()));
@@ -233,8 +234,17 @@ pub async fn edit(
             nsfw,
             voice,
             slowmode,
+            announcement,
             ..
         } => {
+            // Custom fork: voice channels can't be announcement channels
+            if data.announcement == Some(true)
+                && (voice.is_some() || data.voice.is_some())
+                && !data.remove.contains(&v0::FieldsChannel::Voice)
+            {
+                return Err(create_error!(InvalidOperation));
+            }
+
             if data.remove.contains(&v0::FieldsChannel::Icon) {
                 if let Some(icon) = &icon {
                     db.mark_attachment_as_deleted(&icon.id).await?;
@@ -287,6 +297,11 @@ pub async fn edit(
             if let Some(new_slowmode) = data.slowmode {
                 *slowmode = Some(new_slowmode);
                 partial.slowmode = Some(new_slowmode);
+            }
+
+            if let Some(new_announcement) = data.announcement {
+                *announcement = new_announcement;
+                partial.announcement = Some(new_announcement);
             }
         }
         _ => return Err(create_error!(InvalidOperation)),
@@ -416,5 +431,69 @@ mod test {
 
         assert_eq!(owner_response.status(), Status::BadRequest);
         drop(owner_response);
+    }
+
+    /// Custom fork: announcement channels are a flag on text channels
+    #[rocket::async_test]
+    async fn announcement_flag_create_edit_and_voice() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (server, _) = harness.new_server(&user).await;
+        revolt_database::Member::create(&harness.db, &server, &user, None)
+            .await
+            .expect("owner member");
+
+        // Create a text channel marked as announcement
+        let response = harness
+            .client
+            .post(format!("/servers/{}/channels", server.id))
+            .header(ContentType::JSON)
+            .header(Header::new("X-Session-Token", session.token.clone()))
+            .body(json!({ "name": "公告", "announcement": true }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let created: serde_json::Value = response.into_json().await.expect("channel json");
+        assert_eq!(created["announcement"], json!(true));
+        let id = created["_id"].as_str().expect("id").to_string();
+
+        // Turn it off: the field disappears from the object
+        let response = harness
+            .client
+            .patch(format!("/channels/{id}"))
+            .header(ContentType::JSON)
+            .header(Header::new("X-Session-Token", session.token.clone()))
+            .body(json!({ "announcement": false }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let edited: serde_json::Value = response.into_json().await.expect("channel json");
+        assert!(edited.get("announcement").is_none());
+        let stored = harness.db.fetch_channel(&id).await.expect("channel");
+        assert!(matches!(stored, Channel::TextChannel { announcement: false, .. }));
+
+        // A voice channel can't be created as or turned into an announcement channel
+        let response = harness
+            .client
+            .post(format!("/servers/{}/channels", server.id))
+            .header(ContentType::JSON)
+            .header(Header::new("X-Session-Token", session.token.clone()))
+            .body(json!({ "type": "Voice", "name": "开黑", "announcement": true }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let voice: serde_json::Value = response.into_json().await.expect("channel json");
+        assert!(voice.get("announcement").is_none());
+        let voice_id = voice["_id"].as_str().expect("id").to_string();
+
+        let response = harness
+            .client
+            .patch(format!("/channels/{voice_id}"))
+            .header(ContentType::JSON)
+            .header(Header::new("X-Session-Token", session.token.clone()))
+            .body(json!({ "announcement": true }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::BadRequest);
     }
 }
