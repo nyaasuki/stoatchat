@@ -195,6 +195,48 @@ pub fn get_allowed_sources(
     allowed_sources
 }
 
+/// What LiveKit should let a member in a voice channel do right now.
+///
+/// Shared by the in-call permission sync and the join check in voice-ingress, so both send
+/// LiveKit the same grants as a freshly issued join token.
+pub fn participant_permission(
+    limits: &FeaturesLimits,
+    permissions: PermissionValue,
+) -> ParticipantPermission {
+    // keep the same source list as the join token; an empty list would mean "any source"
+    let allowed_sources = get_allowed_sources(limits, permissions);
+
+    ParticipantPermission {
+        can_subscribe: permissions.has_channel_permission(ChannelPermission::Listen),
+        can_publish: !allowed_sources.is_empty(),
+        can_publish_data: false, // match the join token: clients never get to publish data
+        can_publish_sources: allowed_sources.into_iter().map(|s| s as i32).collect(),
+        ..Default::default()
+    }
+}
+
+/// Whether a published track's media kind matches its source label.
+///
+/// LiveKit checks the source against the grant and separately that the track is audio or
+/// video, but never the two together: a modified client could send video under the
+/// `microphone` source (which only needs Speak). Microphone, screen share audio and
+/// `unknown` (background music) must be audio; camera and screen share must be video.
+pub fn track_kind_matches_source(source: i32, kind: i32) -> bool {
+    let audio = kind == TrackType::Audio as i32;
+    let video = kind == TrackType::Video as i32;
+
+    if source == TrackSource::Microphone as i32
+        || source == TrackSource::ScreenShareAudio as i32
+        || source == TrackSource::Unknown as i32
+    {
+        audio
+    } else if source == TrackSource::Camera as i32 || source == TrackSource::ScreenShare as i32 {
+        video
+    } else {
+        false
+    }
+}
+
 /// LiveKit token grant names for track sources ("microphone", "screen_share", ...).
 pub fn source_grant_names(sources: &[TrackSource]) -> Vec<String> {
     sources
@@ -579,7 +621,6 @@ pub async fn sync_user_voice_permissions(
         let can_video =
             limits.video && permissions.has_channel_permission(ChannelPermission::Video);
         let can_speak = permissions.has_channel_permission(ChannelPermission::Speak);
-        let can_listen = permissions.has_channel_permission(ChannelPermission::Listen);
 
         update_event.camera = voice_state.camera.then_some(can_video);
         update_event.screensharing = voice_state.screensharing.then_some(can_video);
@@ -589,21 +630,12 @@ pub async fn sync_user_voice_permissions(
 
         update_voice_state(&user_voice_channel, &user.id, &update_event).await?;
 
-        // keep the same source list as the join token; an empty list would mean "any source"
-        let allowed_sources = get_allowed_sources(&limits, permissions);
-
         voice_client
             .update_permissions(
                 node,
                 user,
                 channel_id,
-                ParticipantPermission {
-                    can_subscribe: can_listen,
-                    can_publish: !allowed_sources.is_empty(),
-                    can_publish_data: false, // match the join token: clients never get to publish data
-                    can_publish_sources: allowed_sources.into_iter().map(|s| s as i32).collect(),
-                    ..Default::default()
-                },
+                participant_permission(&limits, permissions),
             )
             .await?;
 
@@ -759,5 +791,56 @@ impl ToRedisArgs for UserVoiceChannel {
 impl FromRedisValue for UserVoiceChannel {
     fn from_redis_value(v: &Value) -> Result<Self, RedisError> {
         String::from_redis_value(v).map(UserVoiceChannel::from_string)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AUDIO: i32 = TrackType::Audio as i32;
+    const VIDEO: i32 = TrackType::Video as i32;
+    const DATA: i32 = TrackType::Data as i32;
+
+    #[test]
+    fn audio_sources_must_carry_audio() {
+        for source in [
+            TrackSource::Microphone,
+            TrackSource::ScreenShareAudio,
+            TrackSource::Unknown,
+        ] {
+            assert!(
+                track_kind_matches_source(source as i32, AUDIO),
+                "{source:?}"
+            );
+            assert!(
+                !track_kind_matches_source(source as i32, VIDEO),
+                "{source:?}"
+            );
+            assert!(
+                !track_kind_matches_source(source as i32, DATA),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn video_sources_must_carry_video() {
+        for source in [TrackSource::Camera, TrackSource::ScreenShare] {
+            assert!(
+                track_kind_matches_source(source as i32, VIDEO),
+                "{source:?}"
+            );
+            assert!(
+                !track_kind_matches_source(source as i32, AUDIO),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_source_values_are_rejected() {
+        assert!(!track_kind_matches_source(99, AUDIO));
+        assert!(!track_kind_matches_source(99, VIDEO));
     }
 }
