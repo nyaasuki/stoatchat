@@ -363,9 +363,10 @@ impl Channel {
         db.insert_channel(&channel).await?;
         crate::util::topic::remember_channel_topic(&channel);
 
-        EventV1::ChannelCreate(channel.clone().into())
-            .p(forum_id.clone())
-            .await;
+        // No ChannelCreate: clients learn about a post from the ChannelUpdate
+        // that records its first message. Sending one (even if new events drop
+        // it) would make an older events service subscribe everyone to the
+        // post and add it to their channel lists.
 
         Ok(channel)
     }

@@ -3,7 +3,7 @@ use revolt_database::{
     AuditLogEntryAction, Database, User,
 };
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
-use revolt_result::Result;
+use revolt_result::{create_error, Result};
 use rocket::State;
 use rocket_empty::EmptyResponse;
 
@@ -22,9 +22,18 @@ pub async fn delete(
     msg: Reference<'_>,
 ) -> Result<EmptyResponse> {
     let message = msg.as_message_in_channel(db, target.id).await?;
+    let target_channel = target.as_channel(db).await?;
+
+    // Custom fork: a post's first message is its body; delete the post instead
+    if crate::util::forum::post_info(&target_channel)
+        .and_then(|post| post.first_message.as_ref())
+        == Some(&message.id)
+    {
+        return Err(create_error!(InvalidOperation));
+    }
 
     let channel = if message.author != user.id {
-        let channel = target.as_channel(db).await?;
+        let channel = target_channel;
         let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
         calculate_channel_permissions(&mut query)
             .await

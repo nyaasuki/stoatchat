@@ -245,6 +245,19 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
     /// Get the type of the channel
     #[allow(deprecated)]
     async fn get_channel_type(&mut self) -> ChannelType {
+        // Custom fork: a post whose forum can't be loaded (orphaned, or the
+        // lookup failed) has no permissions at all, rather than falling back
+        // to the post's own (empty) overrides, i.e. the server defaults
+        if matches!(
+            self.channel.as_deref(),
+            Some(Channel::TextChannel { post: Some(_), .. })
+        ) {
+            self.resolve_forum().await;
+            if matches!(self.forum, Some(None)) {
+                return ChannelType::Unknown;
+            }
+        }
+
         if let Some(channel) = &self.channel {
             match channel {
                 Cow::Borrowed(Channel::DirectMessage { .. })

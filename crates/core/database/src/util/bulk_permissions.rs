@@ -193,8 +193,10 @@ async fn calculate_members_permissions<'a>(
         post: Some(post), ..
     }) = query.channel.as_ref()
     {
-        if let Ok(forum) = query.database.fetch_channel(&post.forum).await {
-            query.channel = Some(forum);
+        match query.database.fetch_channel(&post.forum).await {
+            Ok(forum) => query.channel = Some(forum),
+            // Custom fork: no forum, no permissions (never fall back to the post's own)
+            Err(_) => return resp,
         }
     }
 

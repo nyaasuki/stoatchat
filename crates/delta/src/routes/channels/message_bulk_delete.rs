@@ -54,6 +54,13 @@ pub async fn bulk_delete_messages(
         .await
         .throw_if_lacking_channel_permission(ChannelPermission::ManageMessages)?;
 
+    // Custom fork: a post's first message is its body; delete the post instead
+    if let Some(first) = crate::util::forum::post_info(&channel).and_then(|p| p.first_message.as_ref()) {
+        if options.ids.contains(first) {
+            return Err(create_error!(InvalidOperation));
+        }
+    }
+
     Message::bulk_delete(db, target.id, options.ids.clone()).await?;
 
     if let Some(server) = channel.server() {

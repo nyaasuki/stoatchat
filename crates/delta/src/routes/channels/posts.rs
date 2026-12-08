@@ -253,6 +253,10 @@ pub async fn edit_post(
     if data.title.is_some() || data.tags.is_some() || data.answer.is_some() || data.remove_answer {
         if !author {
             need_moderator()?;
+        } else if !moderator {
+            // An author who can no longer post here (timed out, read-only
+            // forum) can't change the post either
+            permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
         }
     }
 
@@ -766,5 +770,102 @@ mod test {
         .await;
         assert_eq!(status, Status::NoContent);
         assert!(harness.db.fetch_channel(&post_id).await.is_err());
+    }
+
+    /// Custom fork: a post's first message can't be deleted on its own, and an
+    /// author who can't post in the forum any more can't edit the post either
+    #[rocket::async_test]
+    async fn forum_post_body_and_readonly() {
+        let harness = TestHarness::new().await;
+        let (_, owner_session, owner) = harness.new_user().await;
+        let (_, author_session, author) = harness.new_user().await;
+        let (server, _) = harness.new_server(&owner).await;
+        for user in [&owner, &author] {
+            Member::create(&harness.db, &server, user, None)
+                .await
+                .expect("member");
+        }
+
+        let (_, forum) = call(
+            &harness,
+            "POST",
+            format!("/servers/{}/channels", server.id),
+            owner_session.token.as_str(),
+            Some(json!({ "name": "论坛", "forum": {} })),
+        )
+        .await;
+        let forum_id = id(&forum);
+        let (_, post) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            author_session.token.as_str(),
+            Some(json!({ "title": "我的帖子" })),
+        )
+        .await;
+        let post_id = id(&post);
+        let (status, first) = call(
+            &harness,
+            "POST",
+            format!("/channels/{post_id}/messages"),
+            author_session.token.as_str(),
+            Some(json!({ "content": "正文" })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        let first_id = id(&first);
+
+        // The body goes with the post: neither the author nor the owner can delete it alone
+        for session in [&author_session, &owner_session] {
+            let (status, _) = call(
+                &harness,
+                "DELETE",
+                format!("/channels/{post_id}/messages/{first_id}"),
+                session.token.as_str(),
+                None,
+            )
+            .await;
+            assert_eq!(status, Status::BadRequest);
+        }
+        let (status, _) = call(
+            &harness,
+            "DELETE",
+            format!("/channels/{post_id}/messages/bulk"),
+            owner_session.token.as_str(),
+            Some(json!({ "ids": [first_id] })),
+        )
+        .await;
+        assert_eq!(status, Status::BadRequest);
+
+        // Make the forum read-only for everyone but the owner
+        let (status, _) = call(
+            &harness,
+            "PUT",
+            format!("/channels/{forum_id}/permissions/default"),
+            owner_session.token.as_str(),
+            Some(json!({ "permissions": { "allow": 0, "deny": ChannelPermission::SendMessage as u64 } })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+
+        let (status, _) = call(
+            &harness,
+            "PATCH",
+            format!("/channels/{post_id}/post"),
+            author_session.token.as_str(),
+            Some(json!({ "title": "改个标题" })),
+        )
+        .await;
+        assert_eq!(status, Status::Forbidden);
+
+        let (status, _) = call(
+            &harness,
+            "PATCH",
+            format!("/channels/{post_id}/post"),
+            owner_session.token.as_str(),
+            Some(json!({ "title": "管理员改的标题" })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
     }
 }
