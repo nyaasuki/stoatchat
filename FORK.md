@@ -177,7 +177,7 @@
 - 服务器文字频道多了 `forum`（`ForumSettings`，没有就不是论坛）：标签（最多 20 个，`id` / `name` / `emoji` / `moderated`）、`require_tag`、`guidelines`（≤2000 字）、`sort_by_created`、`gallery`、`default_reaction`、`auto_hide`（分钟，只能是 60 / 1440 / 4320 / 10080）。建频道和 `PATCH /channels/{id}` 都能带；只有已经是论坛的频道才能改 `forum`，论坛不能是语音或公告频道。论坛本身不能直接发消息（`POST /channels/{forum}/messages` 返回 400），也不能建 webhook。
 - 帖子 = 子频道：一个 `TextChannel`，带 `post`（`PostInfo`：`forum`、`title`、`tags`、`author`、`pinned`、`closed`、`answer`、`first_message`）。帖子**不进** `server.channels`、不进 Ready，客户端按需拉。
   - `GET /channels/{forum}/posts?sort=&tag=&query=&before=&limit=&hidden=`：帖子列表（按最后活动或创建时间倒序，带置顶、首条消息、作者、成员、每帖回复数 `replies`、翻页游标、被自动收起的数量）。自动收起不用定时任务，查询时按最后活动时间当场算。还没有首条消息的帖子不列出来。
-  - `POST /channels/{forum}/posts`（要「发消息」）：建帖，然后用普通的发消息接口往帖子里发第一条，它会被记成 `first_message`。客户端第一条发失败时应删掉这个帖子。
+  - `POST /channels/{forum}/posts`（要「发消息」，带附件还要「上传文件」）：`title`、`tags` 加上正文 `content` / `attachments`（至少一样，空白文字不算），服务器建帖子的同时把正文发成第一条消息并记成 `first_message`。没有正文返回 422 `EmptyMessage`，什么都不建；正文发不出去（太长、附件不对）就把刚建的帖子删掉再报错，不会留下看不见的空帖子。返回的帖子已经带 `first_message`。
   - `PATCH /channels/{post}/post`：作者或有「管理消息」的人能改标题、标签、标答案（`answer` 必须是这个帖子里的非系统消息；`remove_answer` 取消）；置顶和关闭只有「管理消息」能改。`moderated` 标签只有「管理消息」能加减。答案消息被删时自动清掉 `answer`。
   - 删帖：作者或有「管理消息」的人。删论坛会连带删掉所有帖子。
   - 帖子只能改 `slowmode` / `nsfw`；建帖时复制论坛的慢速模式（每帖慢速白送，现有慢速按频道 id 算）。
