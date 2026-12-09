@@ -945,4 +945,151 @@ mod test {
         .await;
         assert_eq!(status, Status::Ok);
     }
+
+    /// Fable review of PR 22: what create_post does where message_send has
+    /// extra checks (slowmode, upload permission) and whether a failed body
+    /// leaves a post behind. Prints findings; asserts only the safety ones.
+    #[rocket::async_test]
+    async fn forum_post_create_checks() {
+        let harness = TestHarness::new().await;
+        let (_, owner_session, owner) = harness.new_user().await;
+        let (_, member_session, member) = harness.new_user().await;
+        let (server, _) = harness.new_server(&owner).await;
+        for user in [&owner, &member] {
+            Member::create(&harness.db, &server, user, None)
+                .await
+                .expect("member");
+        }
+        let owner_token = owner_session.token.as_str();
+        let member_token = member_session.token.as_str();
+
+        let (_, forum) = call(
+            &harness,
+            "POST",
+            format!("/servers/{}/channels", server.id),
+            owner_token,
+            Some(json!({ "name": "论坛", "forum": {} })),
+        )
+        .await;
+        let forum_id = id(&forum);
+        let count = |h: &TestHarness, f: String| {
+            let db = h.db.clone();
+            async move { db.fetch_all_posts(&f).await.expect("posts").len() }
+        };
+
+        // 1. A body that can't be sent must not leave a post behind
+        let (status, body) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            Some(json!({ "title": "附件不存在", "attachments": ["01NOSUCHFILE00000000000000"] })),
+        )
+        .await;
+        println!("FABLE bad attachment -> {status} {}", body["type"]);
+        assert_ne!(status, Status::Ok);
+        assert_eq!(count(&harness, forum_id.clone()).await, 0);
+
+        let (status, body) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            Some(json!({ "title": "太长", "content": "长".repeat(2001) })),
+        )
+        .await;
+        println!("FABLE too long -> {status} {}", body["type"]);
+        assert_ne!(status, Status::Ok);
+        assert_eq!(count(&harness, forum_id.clone()).await, 0);
+
+        let (status, body) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            Some(json!({ "title": "六个附件", "attachments": ["a", "b", "c", "d", "e", "f"] })),
+        )
+        .await;
+        println!("FABLE six attachments -> {status} {}", body["type"]);
+        assert_ne!(status, Status::Ok);
+        assert_eq!(count(&harness, forum_id.clone()).await, 0);
+
+        // @everyone without the permission
+        let (status, body) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            Some(json!({ "title": "at 所有人", "content": "@everyone 看这里" })),
+        )
+        .await;
+        println!("FABLE @everyone by plain member -> {status} {}", body["type"]);
+        assert_eq!(status, Status::Forbidden);
+        assert_eq!(count(&harness, forum_id.clone()).await, 0);
+
+        // 2. No upload permission + attachments
+        let (status, _) = call(
+            &harness,
+            "PUT",
+            format!("/channels/{forum_id}/permissions/default"),
+            owner_token,
+            Some(json!({ "permissions": { "allow": 0, "deny": ChannelPermission::UploadFiles as u64 } })),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        let before = count(&harness, forum_id.clone()).await;
+        let (status, body) = call(
+            &harness,
+            "POST",
+            format!("/channels/{forum_id}/posts"),
+            member_token,
+            Some(json!({ "title": "没上传权限", "content": "有字", "attachments": ["x"] })),
+        )
+        .await;
+        println!("FABLE no upload permission -> {status} {}", body["type"]);
+        assert_eq!(status, Status::Forbidden);
+        assert_eq!(count(&harness, forum_id.clone()).await, before);
+
+        // 3. Slowmode on the forum (copied to its posts)
+        let (status, body) = call(
+            &harness,
+            "PATCH",
+            format!("/channels/{forum_id}"),
+            owner_token,
+            Some(json!({ "slowmode": 60 })),
+        )
+        .await;
+        println!("FABLE set forum slowmode -> {status} slowmode={}", body["slowmode"]);
+        let mut made = vec![];
+        for n in 0..3 {
+            let (status, post) = call(
+                &harness,
+                "POST",
+                format!("/channels/{forum_id}/posts"),
+                member_token,
+                Some(json!({ "title": format!("慢速 {n}"), "content": "正文" })),
+            )
+            .await;
+            println!(
+                "FABLE slowmode: post #{n} -> {status} {} post.slowmode={}",
+                post["type"], post["slowmode"]
+            );
+            if status == Status::Ok {
+                made.push(id(&post));
+            }
+        }
+        if let Some(post_id) = made.first() {
+            for n in 0..2 {
+                let (status, reply) = call(
+                    &harness,
+                    "POST",
+                    format!("/channels/{post_id}/messages"),
+                    member_token,
+                    Some(json!({ "content": format!("作者马上回 {n}") })),
+                )
+                .await;
+                println!("FABLE slowmode: author reply #{n} right after posting -> {status} {}", reply["type"]);
+            }
+        }
+    }
 }
