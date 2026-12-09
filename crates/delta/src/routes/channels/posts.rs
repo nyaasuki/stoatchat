@@ -8,11 +8,13 @@ use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
 use revolt_database::{
-    util::{permissions::DatabasePermissionQuery, reference::Reference},
-    Channel, Database, PartialChannel, PostQuery, User,
+    util::{
+        idempotency::IdempotencyKey, permissions::DatabasePermissionQuery, reference::Reference,
+    },
+    Channel, Database, Message, PartialChannel, PostQuery, User, AMQP,
 };
 use revolt_models::v0;
-use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
+use revolt_permissions::{calculate_channel_permissions, ChannelPermission, PermissionQuery};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use ulid::Ulid;
@@ -178,18 +180,27 @@ pub async fn list_posts(
 
 /// # Create Forum Post
 ///
-/// Start a new post in a forum. Send its first message to the returned
-/// channel right after; posts without one are not listed.
+/// Start a new post in a forum. The body (`content`, `attachments` or both)
+/// comes with it and becomes the post's first message; a post without a body
+/// is refused, so there are never empty posts nobody can see.
 #[openapi(tag = "Forums")]
 #[post("/<target>/posts", data = "<data>")]
 pub async fn create_post(
     db: &State<Database>,
+    amqp: &State<AMQP>,
     user: User,
     target: Reference<'_>,
     data: Json<v0::DataCreatePost>,
+    idempotency: IdempotencyKey,
 ) -> Result<Json<v0::Channel>> {
     let data = data.into_inner();
     data.validate().map_err(failed)?;
+
+    let has_text = data.content.as_ref().is_some_and(|c| !c.trim().is_empty());
+    let has_files = data.attachments.as_ref().is_some_and(|a| !a.is_empty());
+    if !has_text && !has_files {
+        return Err(create_error!(EmptyMessage));
+    }
 
     let forum = target.as_channel(db).await?;
     let settings = forum_settings(&forum).ok_or_else(|| create_error!(InvalidOperation))?;
@@ -206,8 +217,63 @@ pub async fn create_post(
         }));
     }
     validate_post_tags(settings, &data.tags, &[], moderator)?;
+    if has_files {
+        permissions.throw_if_lacking_channel_permission(ChannelPermission::UploadFiles)?;
+    }
+
+    // Same rule as sending a message: new accounts can't mention in public servers
+    let allow_mentions = match query.server_ref() {
+        Some(server) if server.discoverable => Ulid::from_string(&user.id)
+            .map(|id| id.datetime().elapsed().unwrap_or_default() >= Duration::from_secs(12 * 3600))
+            .unwrap_or(true),
+        _ => true,
+    };
+    let generate_embeds = permissions.has_channel_permission(ChannelPermission::SendEmbeds);
+
+    let author: v0::User = user.clone().into(db, Some(&user)).await;
+    query.are_we_a_member().await;
+    let model_user = user
+        .clone()
+        .into_known_static(revolt_presence::is_online(&user.id).await)
+        .await;
+    let model_member: Option<v0::Member> = query
+        .member_ref()
+        .as_ref()
+        .map(|member| member.clone().into_owned().into());
 
     let post = Channel::create_post(db, &forum, &user.id, title, data.tags).await?;
+    let body = v0::DataMessageSend {
+        nonce: None,
+        content: data.content.filter(|_| has_text),
+        attachments: data.attachments.filter(|_| has_files),
+        replies: None,
+        embeds: None,
+        masquerade: None,
+        interactions: None,
+        flags: None,
+    };
+    if let Err(error) = Message::create_from_api(
+        db,
+        Some(amqp),
+        post.clone(),
+        body,
+        v0::MessageAuthor::User(&author),
+        Some(model_user),
+        model_member,
+        user.limits().await,
+        idempotency,
+        generate_embeds,
+        allow_mentions,
+    )
+    .await
+    {
+        // The body didn't go through (too long, bad attachment…): don't leave an empty post behind
+        post.delete(db).await.ok();
+        return Err(error);
+    }
+
+    // Read it back so first_message is filled in
+    let post = db.fetch_channel(post.id()).await?;
     Ok(Json(post.into()))
 }
 
@@ -430,49 +496,67 @@ mod test {
             "POST",
             format!("/channels/{forum_id}/posts"),
             member_token,
-            Some(json!({ "title": "好了", "tags": ["done"] })),
+            Some(json!({ "title": "好了", "tags": ["done"], "content": "好了" })),
         )
         .await;
         assert_eq!(status, Status::Forbidden);
 
+        // A post needs a body: without one nothing is created
+        for body in [
+            json!({ "title": "空帖子" }),
+            json!({ "title": "空帖子", "content": "  \n " }),
+        ] {
+            let (status, refused) = call(
+                &harness,
+                "POST",
+                format!("/channels/{forum_id}/posts"),
+                member_token,
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, Status::UnprocessableEntity);
+            assert_eq!(refused["type"], json!("EmptyMessage"));
+        }
+        assert!(
+            harness
+                .db
+                .fetch_all_posts(&forum_id)
+                .await
+                .expect("posts")
+                .is_empty()
+        );
+
+        // The body comes with the post and becomes its first message
         let (status, post) = call(
             &harness,
             "POST",
             format!("/channels/{forum_id}/posts"),
             member_token,
-            Some(json!({ "title": "  怎么开房？  ", "tags": ["q"] })),
+            Some(json!({ "title": "  怎么开房？  ", "tags": ["q"], "content": "在哪里开房？" })),
         )
         .await;
         assert_eq!(status, Status::Ok);
         assert_eq!(post["post"]["title"], json!("怎么开房？"));
         assert_eq!(post["post"]["forum"], json!(forum_id));
         let post_id = id(&post);
+        let first_id = post["post"]["first_message"]
+            .as_str()
+            .expect("first_message")
+            .to_string();
+        let first = harness
+            .db
+            .fetch_message(&first_id)
+            .await
+            .expect("first message");
+        assert_eq!(first.channel, post_id);
+        assert_eq!(first.content.as_deref(), Some("在哪里开房？"));
 
         // Posts are not in the server's channel list
         let stored_server = harness.db.fetch_server(&server.id).await.expect("server");
         assert!(stored_server.channels.contains(&forum_id));
         assert!(!stored_server.channels.contains(&post_id));
 
-        // Messages in a post are published on the forum's topic
-        let mut forum_events = PubSubTestHelper::new(&forum_id).await;
-        let (status, first) = call(
-            &harness,
-            "POST",
-            format!("/channels/{post_id}/messages"),
-            member_token,
-            Some(json!({ "content": "在哪里开房？" })),
-        )
-        .await;
-        assert_eq!(status, Status::Ok);
-        let first_id = id(&first);
-        let post_for_event = post_id.clone();
-        forum_events
-            .wait_for_event(|event| {
-                matches!(event, EventV1::Message(v0::Message { channel, .. }) if channel == &post_for_event)
-            })
-            .await;
-
-        // The first message became the post body
+        // The first message is stored as the post body
         let stored = harness.db.fetch_channel(&post_id).await.expect("post");
         let Channel::TextChannel {
             post: Some(info), ..
@@ -482,8 +566,9 @@ mod test {
         };
         assert_eq!(info.first_message.as_deref(), Some(first_id.as_str()));
 
-        // A reply (counted in the list, not the body)
-        let (status, _) = call(
+        // A reply (counted in the list, not the body), published on the forum's topic
+        let mut forum_events = PubSubTestHelper::new(&forum_id).await;
+        let (status, reply) = call(
             &harness,
             "POST",
             format!("/channels/{post_id}/messages"),
@@ -492,6 +577,12 @@ mod test {
         )
         .await;
         assert_eq!(status, Status::Ok);
+        let reply_for_event = id(&reply);
+        forum_events
+            .wait_for_event(|event| {
+                matches!(event, EventV1::Message(v0::Message { id, .. }) if id == &reply_for_event)
+            })
+            .await;
 
         // A second post that has been quiet for two hours
         let (_, old) = call(
@@ -499,18 +590,10 @@ mod test {
             "POST",
             format!("/channels/{forum_id}/posts"),
             member_token,
-            Some(json!({ "title": "旧帖子", "tags": ["q"] })),
+            Some(json!({ "title": "旧帖子", "tags": ["q"], "content": "很久以前" })),
         )
         .await;
         let old_id = id(&old);
-        call(
-            &harness,
-            "POST",
-            format!("/channels/{old_id}/messages"),
-            member_token,
-            Some(json!({ "content": "很久以前" })),
-        )
-        .await;
         let long_ago =
             Ulid::from_datetime(SystemTime::now() - Duration::from_secs(2 * 3600)).to_string();
         harness
@@ -745,7 +828,7 @@ mod test {
             "POST",
             format!("/channels/{forum_id}/posts"),
             author_session.token.as_str(),
-            Some(json!({ "title": "我的帖子" })),
+            Some(json!({ "title": "我的帖子", "content": "正文" })),
         )
         .await;
         let post_id = id(&post);
@@ -800,20 +883,14 @@ mod test {
             "POST",
             format!("/channels/{forum_id}/posts"),
             author_session.token.as_str(),
-            Some(json!({ "title": "我的帖子" })),
+            Some(json!({ "title": "我的帖子", "content": "正文" })),
         )
         .await;
         let post_id = id(&post);
-        let (status, first) = call(
-            &harness,
-            "POST",
-            format!("/channels/{post_id}/messages"),
-            author_session.token.as_str(),
-            Some(json!({ "content": "正文" })),
-        )
-        .await;
-        assert_eq!(status, Status::Ok);
-        let first_id = id(&first);
+        let first_id = post["post"]["first_message"]
+            .as_str()
+            .expect("first_message")
+            .to_string();
 
         // The body goes with the post: neither the author nor the owner can delete it alone
         for session in [&author_session, &owner_session] {

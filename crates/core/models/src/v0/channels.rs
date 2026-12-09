@@ -408,8 +408,9 @@ auto_derived!(
         pub permissions: Override,
     }
 
-    /// New post in a forum (custom fork). Send the first message to the
-    /// returned channel afterwards; it becomes the post body.
+    /// New post in a forum (custom fork). The body (text, attachments or
+    /// both) is sent with it and becomes the post's first message; a post
+    /// without a body is refused.
     #[cfg_attr(feature = "validator", derive(validator::Validate))]
     pub struct DataCreatePost {
         /// Post title
@@ -419,6 +420,12 @@ auto_derived!(
         #[serde(default)]
         #[cfg_attr(feature = "validator", validate(length(max = 5)))]
         pub tags: Vec<String>,
+        /// Post body text
+        #[serde(default)]
+        pub content: Option<String>,
+        /// Attachment ids for the post body
+        #[serde(default)]
+        pub attachments: Option<Vec<String>>,
     }
 
     /// Edit a post (custom fork)
