@@ -945,11 +945,12 @@ mod test {
         .await;
         assert_eq!(status, Status::Ok);
     }
+
     /// Fable review of PR 22: what create_post does where message_send has
     /// extra checks (slowmode, upload permission) and whether a failed body
     /// leaves a post behind. Prints findings; asserts only the safety ones.
     #[rocket::async_test]
-    async fn fable_pr22_create_post_checks() {
+    async fn forum_post_create_checks() {
         let harness = TestHarness::new().await;
         let (_, owner_session, owner) = harness.new_user().await;
         let (_, member_session, member) = harness.new_user().await;
@@ -1022,11 +1023,9 @@ mod test {
             Some(json!({ "title": "at 所有人", "content": "@everyone 看这里" })),
         )
         .await;
-        println!(
-            "FABLE @everyone by plain member -> {status} {} posts={}",
-            body["type"],
-            count(&harness, forum_id.clone()).await
-        );
+        println!("FABLE @everyone by plain member -> {status} {}", body["type"]);
+        assert_eq!(status, Status::Forbidden);
+        assert_eq!(count(&harness, forum_id.clone()).await, 0);
 
         // 2. No upload permission + attachments
         let (status, _) = call(
