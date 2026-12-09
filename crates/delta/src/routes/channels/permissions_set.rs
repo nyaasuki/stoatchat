@@ -30,6 +30,10 @@ pub async fn set_role_permissions(
     data: Json<v0::DataSetRolePermissions>,
 ) -> Result<Json<v0::Channel>> {
     let channel = target.as_channel(db).await?;
+    // Custom fork: a post uses its forum's permissions; set them on the forum
+    if matches!(channel, revolt_database::Channel::TextChannel { post: Some(_), .. }) {
+        return Err(create_error!(InvalidOperation));
+    }
     let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
     let permissions: revolt_permissions::PermissionValue =
         calculate_channel_permissions(&mut query).await;

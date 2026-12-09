@@ -188,6 +188,18 @@ async fn calculate_members_permissions<'a>(
 ) -> HashMap<String, PermissionValue> {
     let mut resp = HashMap::new();
 
+    // Custom fork: a forum post has no permissions of its own, use the forum's
+    if let Some(Channel::TextChannel {
+        post: Some(post), ..
+    }) = query.channel.as_ref()
+    {
+        match query.database.fetch_channel(&post.forum).await {
+            Ok(forum) => query.channel = Some(forum),
+            // Custom fork: no forum, no permissions (never fall back to the post's own)
+            Err(_) => return resp,
+        }
+    }
+
     let (_, channel_role_permissions, channel_user_permissions, channel_default_permissions) = match query
         .channel
         .as_ref()

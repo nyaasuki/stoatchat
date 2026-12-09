@@ -1,4 +1,4 @@
-use super::AbstractChannels;
+use super::{AbstractChannels, PostQuery};
 use crate::{
     util::ChunkedDatabaseGenerator, AbstractServers, Channel, FieldsChannel, IntoDocumentPath,
     MongoDb, PartialChannel,
@@ -402,6 +402,123 @@ impl AbstractChannels for MongoDb {
                 .map_err(|_| create_database_error!("update_one", "channels"))
         }
     }
+    async fn fetch_posts(&self, query: &PostQuery) -> Result<Vec<Channel>> {
+        let key = if query.sort_created { "_id" } else { "last_message_id" };
+        let mut filter = doc! {
+            "post.forum": &query.forum,
+            "post.pinned": { "$ne": true },
+            "post.first_message": { "$exists": true },
+        };
+        if let Some(tag) = &query.tag {
+            filter.insert("post.tags", tag);
+        }
+        if let Some(title) = &query.title {
+            filter.insert(
+                "post.title",
+                doc! { "$regex": regex::escape(title), "$options": "i" },
+            );
+        }
+        let mut activity = Document::new();
+        if let Some(threshold) = &query.hidden_before {
+            activity.insert(if query.hidden { "$lt" } else { "$gte" }, threshold);
+        }
+        if !query.sort_created {
+            if let Some(before) = &query.before {
+                // with $gte also set, both bounds apply
+                activity.insert("$lt", before);
+            }
+        } else if let Some(before) = &query.before {
+            filter.insert("_id", doc! { "$lt": before });
+        }
+        if !activity.is_empty() {
+            filter.insert("last_message_id", activity);
+        }
+
+        Ok(self
+            .col::<Channel>(COL)
+            .find(filter)
+            .sort(doc! { key: -1_i32 })
+            .limit(query.limit)
+            .await
+            .map_err(|_| create_database_error!("find", "channels"))?
+            .filter_map(|s| async { s.ok() })
+            .collect()
+            .await)
+    }
+
+    async fn fetch_pinned_posts(&self, forum_id: &str) -> Result<Vec<Channel>> {
+        Ok(self
+            .col::<Channel>(COL)
+            .find(doc! { "post.forum": forum_id, "post.pinned": true })
+            .sort(doc! { "_id": -1_i32 })
+            .await
+            .map_err(|_| create_database_error!("find", "channels"))?
+            .filter_map(|s| async { s.ok() })
+            .collect()
+            .await)
+    }
+
+    async fn count_hidden_posts(&self, forum_id: &str, before: &str) -> Result<u64> {
+        self.col::<Document>(COL)
+            .count_documents(doc! {
+                "post.forum": forum_id,
+                "post.pinned": { "$ne": true },
+                "post.first_message": { "$exists": true },
+                "last_message_id": { "$lt": before },
+            })
+            .await
+            .map_err(|_| create_database_error!("count_documents", "channels"))
+    }
+
+    async fn fetch_all_posts(&self, forum_id: &str) -> Result<Vec<Channel>> {
+        Ok(self
+            .col::<Channel>(COL)
+            .find(doc! { "post.forum": forum_id })
+            .await
+            .map_err(|_| create_database_error!("find", "channels"))?
+            .filter_map(|s| async { s.ok() })
+            .collect()
+            .await)
+    }
+
+    async fn set_post_first_message(&self, post_id: &str, message_id: &str) -> Result<bool> {
+        self.col::<Document>(COL)
+            .update_one(
+                doc! { "_id": post_id, "post": { "$exists": true }, "post.first_message": { "$exists": false } },
+                doc! { "$set": { "post.first_message": message_id } },
+            )
+            .await
+            .map(|result| result.modified_count > 0)
+            .map_err(|_| create_database_error!("update_one", "channels"))
+    }
+
+    async fn count_post_messages(
+        &self,
+        post_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, u64>> {
+        #[derive(serde::Deserialize)]
+        struct Count {
+            #[serde(rename = "_id")]
+            channel: String,
+            n: i64,
+        }
+
+        let mut cursor = self
+            .col::<Document>("messages")
+            .aggregate(vec![
+                doc! { "$match": { "channel": { "$in": post_ids } } },
+                doc! { "$group": { "_id": "$channel", "n": { "$sum": 1 } } },
+            ])
+            .await
+            .map_err(|_| create_database_error!("aggregate", "messages"))?
+            .with_type::<Count>();
+
+        let mut counts = std::collections::HashMap::new();
+        while let Some(Ok(item)) = cursor.next().await {
+            counts.insert(item.channel, item.n.max(0) as u64);
+        }
+        Ok(counts)
+    }
 }
 
 impl MongoDb {
@@ -434,4 +551,5 @@ impl MongoDb {
             .map_err(|_| create_database_error!("delete_many", "webhooks"))
             .map(|_| ())
     }
+
 }

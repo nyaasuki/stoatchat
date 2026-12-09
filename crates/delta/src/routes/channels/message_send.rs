@@ -42,6 +42,20 @@ pub async fn message_send(
     let permissions = calculate_channel_permissions(&mut query).await;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
 
+    // Custom fork: a forum takes posts, not messages; a closed post only
+    // takes replies from members who can manage messages
+    match &channel {
+        revolt_database::Channel::TextChannel { forum: Some(_), .. } => {
+            return Err(create_error!(InvalidOperation));
+        }
+        revolt_database::Channel::TextChannel {
+            post: Some(post), ..
+        } if post.closed => {
+            permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageMessages)?;
+        }
+        _ => {}
+    }
+
     // Verify permissions for masquerade
     if let Some(masq) = &data.masquerade {
         permissions.throw_if_lacking_channel_permission(ChannelPermission::Masquerade)?;
@@ -274,6 +288,8 @@ mod test {
             voice: None,
             slowmode: None,
             announcement: None,
+            forum: None,
+            post: None,
         };
         locked_channel
             .update(&harness.db, partial, vec![])

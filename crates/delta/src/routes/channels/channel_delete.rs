@@ -66,8 +66,18 @@ pub async fn delete(
                 remove_user_from_voice_channel(voice_client, &user_voice_channel, &user.id).await?;
             };
         }
-        Channel::TextChannel { name, server, .. } => {
-            permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?;
+        Channel::TextChannel {
+            name, server, post, ..
+        } => {
+            // Custom fork: a post can be deleted by its author or by anyone
+            // who can manage messages in the forum
+            match post {
+                Some(post) if post.author == user.id => {}
+                Some(_) => permissions
+                    .throw_if_lacking_channel_permission(ChannelPermission::ManageMessages)?,
+                None => permissions
+                    .throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?,
+            }
             channel.delete(db).await?;
 
             AuditLogEntryAction::ChannelDelete {

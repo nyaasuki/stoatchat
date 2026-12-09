@@ -126,6 +126,15 @@ auto_derived!(
             /// Whether this is an announcement channel (custom fork)
             #[serde(skip_serializing_if = "crate::if_false", default)]
             announcement: bool,
+
+            /// Forum settings (custom fork): messages go in the forum's posts
+            #[serde(skip_serializing_if = "Option::is_none")]
+            forum: Option<v0::ForumSettings>,
+
+            /// Post information (custom fork): this channel is a post in a forum,
+            /// not listed in the server's channels; permissions come from the forum
+            #[serde(skip_serializing_if = "Option::is_none")]
+            post: Option<v0::PostInfo>,
         },
     }
 
@@ -168,6 +177,10 @@ auto_derived!(
         pub slowmode: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub announcement: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub forum: Option<v0::ForumSettings>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub post: Option<v0::PostInfo>,
     }
 
     /// Optional fields on channel object
@@ -248,7 +261,12 @@ impl Channel {
                 user_permissions: user_permissions.clone(),
                 nsfw: data.nsfw.unwrap_or(false),
                 // Custom fork: a text channel that also carries voice info is a voice channel, never an announcement channel
-                announcement: data.announcement.unwrap_or(false) && data.voice.is_none(),
+                // Custom fork: a forum is neither a voice channel nor an announcement channel
+                announcement: data.announcement.unwrap_or(false)
+                    && data.voice.is_none()
+                    && data.forum.is_none(),
+                forum: if data.voice.is_none() { data.forum } else { None },
+                post: None,
                 voice: data.voice.map(|voice| voice.into()),
                 slowmode: None,
             },
@@ -266,6 +284,8 @@ impl Channel {
                 voice: Some(data.voice.unwrap_or_default().into()),
                 slowmode: None,
                 announcement: false,
+                forum: None,
+                post: None,
             },
         };
 
@@ -287,6 +307,66 @@ impl Channel {
                 .p(server.id.clone())
                 .await;
         }
+
+        Ok(channel)
+    }
+
+    /// Create a post in a forum (custom fork). The post is a text channel that
+    /// is not added to the server's channel list; its events go to the forum.
+    pub async fn create_post(
+        db: &Database,
+        forum: &Channel,
+        author: &str,
+        title: String,
+        tags: Vec<String>,
+    ) -> Result<Channel> {
+        let Channel::TextChannel {
+            id: forum_id,
+            server,
+            nsfw,
+            slowmode,
+            forum: Some(_),
+            ..
+        } = forum
+        else {
+            return Err(create_error!(InvalidOperation));
+        };
+
+        let channel = Channel::TextChannel {
+            id: Ulid::new().to_string(),
+            server: server.clone(),
+            name: title.chars().take(32).collect(),
+            description: None,
+            icon: None,
+            last_message_id: None,
+            default_permissions: None,
+            role_permissions: HashMap::new(),
+            user_permissions: HashMap::new(),
+            nsfw: *nsfw,
+            voice: None,
+            // the forum's own slowmode is the default for its posts
+            slowmode: *slowmode,
+            announcement: false,
+            forum: None,
+            post: Some(v0::PostInfo {
+                forum: forum_id.clone(),
+                title,
+                tags,
+                author: author.to_string(),
+                pinned: false,
+                closed: false,
+                answer: None,
+                first_message: None,
+            }),
+        };
+
+        db.insert_channel(&channel).await?;
+        crate::util::topic::remember_channel_topic(&channel);
+
+        // No ChannelCreate: clients learn about a post from the ChannelUpdate
+        // that records its first message. Sending one (even if new events drop
+        // it) would make an older events service subscribe everyone to the
+        // post and add it to their channel lists.
 
         Ok(channel)
     }
@@ -606,7 +686,7 @@ impl Channel {
             data: partial.into(),
             clear: remove.into_iter().map(|v| v.into()).collect(),
         }
-        .p(id)
+        .p(crate::util::topic::topic_of(self))
         .await;
 
         Ok(())
@@ -711,6 +791,9 @@ impl Channel {
                 user_permissions,
                 voice,
                 announcement,
+                forum,
+                post,
+                slowmode,
                 ..
             } => {
                 if let Some(v) = partial.name {
@@ -747,6 +830,18 @@ impl Channel {
 
                 if let Some(v) = partial.announcement {
                     *announcement = v;
+                }
+
+                if let Some(v) = partial.forum {
+                    forum.replace(v);
+                }
+
+                if let Some(v) = partial.post {
+                    post.replace(v);
+                }
+
+                if let Some(v) = partial.slowmode {
+                    slowmode.replace(v);
                 }
             }
         }
@@ -825,6 +920,8 @@ impl Channel {
                 voice,
                 slowmode,
                 announcement,
+                forum,
+                post,
                 ..
             } => {
                 if partial.name.is_some() {
@@ -871,6 +968,14 @@ impl Channel {
 
                 if partial.announcement.is_some() {
                     before.announcement = Some(*announcement);
+                }
+
+                if partial.forum.is_some() {
+                    before.forum = forum.clone();
+                }
+
+                if partial.post.is_some() {
+                    before.post = post.clone();
                 }
             }
         }
@@ -991,7 +1096,17 @@ impl Channel {
     /// Delete a channel
     pub async fn delete(&self, db: &Database) -> Result<()> {
         let id = self.id().to_string();
-        EventV1::ChannelDelete { id: id.clone() }.p(id).await;
+
+        // Custom fork: deleting a forum deletes its posts too
+        if let Channel::TextChannel { forum: Some(_), .. } = self {
+            for post in db.fetch_all_posts(&id).await? {
+                Box::pin(post.delete(db)).await?;
+            }
+        }
+
+        EventV1::ChannelDelete { id: id.clone() }
+            .p(crate::util::topic::topic_of(self))
+            .await;
         // TODO: missing functionality:
         // - group invites
         // - channels list / categories list on server

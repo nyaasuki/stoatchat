@@ -24,6 +24,10 @@ pub struct DatabasePermissionQuery<'a> {
     cached_mutual_connection: Option<bool>,
     cached_mutual_server_or_group: Option<bool>,
     cached_permission: Option<u64>,
+
+    /// Custom fork: the forum of a post channel, fetched on first use
+    /// (`Some(None)` = looked up, but the forum is gone)
+    forum: Option<Option<Channel>>,
 }
 
 #[async_trait]
@@ -241,6 +245,19 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
     /// Get the type of the channel
     #[allow(deprecated)]
     async fn get_channel_type(&mut self) -> ChannelType {
+        // Custom fork: a post whose forum can't be loaded (orphaned, or the
+        // lookup failed) has no permissions at all, rather than falling back
+        // to the post's own (empty) overrides, i.e. the server defaults
+        if matches!(
+            self.channel.as_deref(),
+            Some(Channel::TextChannel { post: Some(_), .. })
+        ) {
+            self.resolve_forum().await;
+            if matches!(self.forum, Some(None)) {
+                return ChannelType::Unknown;
+            }
+        }
+
         if let Some(channel) = &self.channel {
             match channel {
                 Cow::Borrowed(Channel::DirectMessage { .. })
@@ -261,31 +278,24 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
     /// Get the default channel permissions
     /// Group channel defaults should be mapped to an allow-only override
     async fn get_default_channel_permissions(&mut self) -> Override {
-        if let Some(channel) = &self.channel {
-            match channel {
-                Cow::Borrowed(Channel::Group { permissions, .. })
-                | Cow::Owned(Channel::Group { permissions, .. }) => Override {
-                    allow: permissions.unwrap_or(*DEFAULT_PERMISSION_DIRECT_MESSAGE as i64) as u64,
-                    deny: 0,
-                },
-                Cow::Borrowed(Channel::TextChannel {
-                    default_permissions,
-                    ..
-                })
-                | Cow::Owned(Channel::TextChannel {
-                    default_permissions,
-                    ..
-                }) => default_permissions.unwrap_or_default().into(),
-                _ => Default::default(),
-            }
-        } else {
-            Default::default()
+        self.resolve_forum().await;
+        match self.permission_channel() {
+            Some(Channel::Group { permissions, .. }) => Override {
+                allow: permissions.unwrap_or(*DEFAULT_PERMISSION_DIRECT_MESSAGE as i64) as u64,
+                deny: 0,
+            },
+            Some(Channel::TextChannel {
+                default_permissions,
+                ..
+            }) => default_permissions.unwrap_or_default().into(),
+            _ => Default::default(),
         }
     }
 
     /// Get this member's own override in this channel (custom fork), applied after roles
     async fn get_our_channel_user_override(&mut self) -> Option<Override> {
-        match self.channel.as_deref() {
+        self.resolve_forum().await;
+        match self.permission_channel() {
             Some(Channel::TextChannel {
                 user_permissions, ..
             }) => user_permissions
@@ -297,14 +307,12 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
 
     /// Get the ordered role overrides (from lowest to highest) for this member in this channel
     async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
-        if let Some(channel) = &self.channel {
+        self.resolve_forum().await;
+        if let Some(channel) = self.permission_channel() {
             match channel {
-                Cow::Borrowed(Channel::TextChannel {
+                Channel::TextChannel {
                     role_permissions, ..
-                })
-                | Cow::Owned(Channel::TextChannel {
-                    role_permissions, ..
-                }) => {
+                } => {
                     if let Some(server) = &self.server {
                         let member_roles = self
                             .member
@@ -437,6 +445,32 @@ impl<'a> DatabasePermissionQuery<'a> {
             cached_mutual_server_or_group: None,
             cached_user_permission: None,
             cached_permission: None,
+            forum: None,
+        }
+    }
+
+    /// Custom fork: look up the forum of a post channel once, so its
+    /// permissions can be used for the post
+    async fn resolve_forum(&mut self) {
+        if self.forum.is_some() {
+            return;
+        }
+
+        if let Some(Channel::TextChannel {
+            post: Some(post), ..
+        }) = self.channel.as_deref()
+        {
+            let forum = self.database.fetch_channel(&post.forum).await.ok();
+            self.forum = Some(forum);
+        }
+    }
+
+    /// Custom fork: the channel whose permission overrides apply. A post has
+    /// none of its own and uses its forum's (call `resolve_forum` first).
+    fn permission_channel(&self) -> Option<&Channel> {
+        match (&self.forum, self.channel.as_deref()) {
+            (Some(Some(forum)), Some(Channel::TextChannel { post: Some(_), .. })) => Some(forum),
+            (_, channel) => channel,
         }
     }
 
@@ -477,6 +511,7 @@ impl<'a> DatabasePermissionQuery<'a> {
     pub fn channel(self, channel: &'a Channel) -> DatabasePermissionQuery<'a> {
         DatabasePermissionQuery {
             channel: Some(Cow::Borrowed(channel)),
+            forum: None,
             ..self
         }
     }

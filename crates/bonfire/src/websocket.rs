@@ -508,7 +508,10 @@ async fn worker(
 
                 match payload {
                     ClientMessage::BeginTyping { channel } => {
-                        if !subscribed.read().await.contains(&channel) {
+                        // Custom fork: typing in a forum post goes to the forum's topic
+                        let topic =
+                            revolt_database::util::topic::channel_topic(db, &channel).await;
+                        if !subscribed.read().await.contains(&topic) {
                             continue;
                         }
 
@@ -516,11 +519,14 @@ async fn worker(
                             id: channel.clone(),
                             user: user_id.clone(),
                         }
-                        .p(channel.clone())
+                        .p(topic)
                         .await;
                     }
                     ClientMessage::EndTyping { channel } => {
-                        if !subscribed.read().await.contains(&channel) {
+                        // Custom fork: typing in a forum post goes to the forum's topic
+                        let topic =
+                            revolt_database::util::topic::channel_topic(db, &channel).await;
+                        if !subscribed.read().await.contains(&topic) {
                             continue;
                         }
 
@@ -528,7 +534,7 @@ async fn worker(
                             id: channel.clone(),
                             user: user_id.clone(),
                         }
-                        .p(channel.clone())
+                        .p(topic)
                         .await;
                     }
                     ClientMessage::Subscribe { server_id } => {

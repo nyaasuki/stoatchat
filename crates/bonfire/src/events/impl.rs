@@ -521,6 +521,15 @@ impl State {
                 let id = channel.id().to_string();
                 let channel: Channel = channel.clone().into();
 
+                // Custom fork: a forum post is not sent as ChannelCreate at all.
+                // Older clients would add it to the server's channel list. New
+                // clients learn about it from the ChannelUpdate (with `post`)
+                // that goes out on the forum's topic when its first message is
+                // sent, and fetch posts themselves.
+                if revolt_database::util::topic::post_forum(&channel).is_some() {
+                    return false;
+                }
+
                 // Custom fork: a server channel can be created already hidden
                 // from some members (default / role / user permissions), so
                 // don't announce it to sessions that can't see it. A later
@@ -535,6 +544,15 @@ impl State {
             EventV1::ChannelUpdate {
                 id, data, clear, ..
             } => {
+                // Custom fork: updates to forum posts (also arriving on the
+                // forum's topic) pass straight through, see ChannelCreate
+                if data.post.is_some()
+                    || (!self.cache.channels.contains_key(id)
+                        && revolt_database::util::topic::channel_topic(db, id).await != *id)
+                {
+                    return true;
+                }
+
                 let could_view: bool = if let Some(channel) = self.cache.channels.get(id) {
                     self.cache.can_view_channel(db, channel).await
                 } else {

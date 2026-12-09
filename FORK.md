@@ -172,6 +172,21 @@
 - `POST /servers/{id}/channels` 和 `PATCH /channels/{id}` 都能带 `announcement`（改要「管理频道」）。语音频道不能是公告频道：建的时候忽略，改的时候返回 400 `InvalidOperation`。
 - 老客户端和官方网页端不认识这个字段，公告频道在它们那里就是一个普通的（按权限只读的）文字频道。
 
+## 论坛频道
+
+- 服务器文字频道多了 `forum`（`ForumSettings`，没有就不是论坛）：标签（最多 20 个，`id` / `name` / `emoji` / `moderated`）、`require_tag`、`guidelines`（≤2000 字）、`sort_by_created`、`gallery`、`default_reaction`、`auto_hide`（分钟，只能是 60 / 1440 / 4320 / 10080）。建频道和 `PATCH /channels/{id}` 都能带；只有已经是论坛的频道才能改 `forum`，论坛不能是语音或公告频道。论坛本身不能直接发消息（`POST /channels/{forum}/messages` 返回 400），也不能建 webhook。
+- 帖子 = 子频道：一个 `TextChannel`，带 `post`（`PostInfo`：`forum`、`title`、`tags`、`author`、`pinned`、`closed`、`answer`、`first_message`）。帖子**不进** `server.channels`、不进 Ready，客户端按需拉。
+  - `GET /channels/{forum}/posts?sort=&tag=&query=&before=&limit=&hidden=`：帖子列表（按最后活动或创建时间倒序，带置顶、首条消息、作者、成员、每帖回复数 `replies`、翻页游标、被自动收起的数量）。自动收起不用定时任务，查询时按最后活动时间当场算。还没有首条消息的帖子不列出来。
+  - `POST /channels/{forum}/posts`（要「发消息」）：建帖，然后用普通的发消息接口往帖子里发第一条，它会被记成 `first_message`。客户端第一条发失败时应删掉这个帖子。
+  - `PATCH /channels/{post}/post`：作者或有「管理消息」的人能改标题、标签、标答案（`answer` 必须是这个帖子里的非系统消息；`remove_answer` 取消）；置顶和关闭只有「管理消息」能改。`moderated` 标签只有「管理消息」能加减。答案消息被删时自动清掉 `answer`。
+  - 删帖：作者或有「管理消息」的人。删论坛会连带删掉所有帖子。
+  - 帖子只能改 `slowmode` / `nsfw`；建帖时复制论坛的慢速模式（每帖慢速白送，现有慢速按频道 id 算）。
+- 权限：帖子不存权限，查询时一律按所属论坛算（`DatabasePermissionQuery` 和批量权限都会换成论坛）；给帖子设权限覆盖返回 400。取不到所属论坛（孤儿帖、查库出错）时按**没有任何权限**算，不会退回服务器默认权限。
+- 帖子的第一条消息就是正文，不能单独删（单删、批量删都返回 400），要删就删整个帖子。作者改标题、标签、答案还要在论坛里有「发消息」（被禁言、论坛改成只读后改不了）。
+- 事件：帖子的消息、输入中、`ChannelCreate/Update/Delete` 都发到**论坛的话题**上（`util/topic.rs` 用 LRU 缓存记「帖子 → 论坛」），所以看得见论坛的人自动收到，不用给每个帖子订阅。帖子有新消息时，论坛的 `last_message_id` 也会更新（未读用）。
+- MongoDB 启动时幂等地建索引 `forum_posts_by_activity`（`post.forum` + `last_message_id`，部分索引），不是编号迁移，回滚旧镜像不受影响。
+- 帖子**不发** `ChannelCreate`（老客户端会把它加进频道列表）。api 自己不发；但旧 events 收到帖子那条带 `post` 的 `ChannelUpdate` 时会把它改写成 `ChannelCreate` 发出去，新 events 不会。所以部署仍要先 events 后 api，回滚先 api 后 events，不要单独把 events 退回去；新客户端靠第一条消息发出后那条带 `post` 的 `ChannelUpdate`（发在论坛话题上）知道有新帖，自己去拉。老客户端和官方网页端：论坛是一个发不了消息的文字频道，帖子的消息和更新它们不认识、直接忽略。
+
 ## 3. 镜像构建
 
 `.github/workflows/fork-images.yml` 在推送到 `custom`、打 `fork-v*` tag 或手动触发时，用 GitHub 自带机器构建 amd64 镜像：

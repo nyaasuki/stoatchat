@@ -657,13 +657,43 @@ impl Message {
         db.insert_message(self).await?;
 
         // Fan out events
+        let topic = crate::util::topic::channel_topic(db, &self.channel).await;
         EventV1::Message(self.clone().into_model(user, member))
-            .p(self.channel.to_string())
+            .p(topic.clone())
             .await;
 
         // Update last_message_id
         #[cfg(feature = "tasks")]
         tasks::last_message_id::queue(self.channel.to_string(), self.id.to_string(), is_dm).await;
+
+        // Custom fork: in a forum post, the first message is the post body and
+        // every message is also the forum's latest activity (for its unread dot)
+        if topic != self.channel {
+            if db
+                .set_post_first_message(&self.channel, &self.id)
+                .await
+                .unwrap_or_default()
+            {
+                if let Ok(Channel::TextChannel {
+                    post: Some(post), ..
+                }) = db.fetch_channel(&self.channel).await
+                {
+                    EventV1::ChannelUpdate {
+                        id: self.channel.clone(),
+                        data: v0::PartialChannel {
+                            post: Some(post),
+                            ..Default::default()
+                        },
+                        clear: vec![],
+                    }
+                    .p(topic.clone())
+                    .await;
+                }
+            }
+
+            #[cfg(feature = "tasks")]
+            tasks::last_message_id::queue(topic, self.id.to_string(), false).await;
+        }
 
         // Add mentions for affected users
         #[cfg(feature = "tasks")]
@@ -832,7 +862,7 @@ impl Message {
             data: partial.into(),
             clear: remove.into_iter().map(|field| field.into()).collect(),
         }
-        .p(self.channel.clone())
+        .p(crate::util::topic::channel_topic(db, &self.channel).await)
         .await;
 
         Ok(())
@@ -931,7 +961,7 @@ impl Message {
             channel: channel.to_string(),
             append: append.into(),
         }
-        .p(channel)
+        .p(crate::util::topic::channel_topic(db, &channel).await)
         .await;
 
         Ok(())
@@ -1074,7 +1104,7 @@ impl Message {
             user_id: user.id.to_string(),
             emoji_id: emoji.to_string(),
         }
-        .p(self.channel.to_string())
+        .p(crate::util::topic::channel_topic(db, &self.channel).await)
         .await;
 
         // Add emoji
@@ -1121,6 +1151,27 @@ impl Message {
         db.delete_message(&self.id).await?;
 
         if let Ok(mut channel) = db.fetch_channel(&self.channel).await {
+            // Custom fork: the answer of a forum post was deleted, clear it
+            if let Channel::TextChannel {
+                post: Some(post), ..
+            } = &channel
+            {
+                if post.answer.as_deref() == Some(self.id.as_str()) {
+                    let mut post = post.clone();
+                    post.answer = None;
+                    channel
+                        .update(
+                            db,
+                            crate::PartialChannel {
+                                post: Some(post),
+                                ..Default::default()
+                            },
+                            vec![],
+                        )
+                        .await?;
+                }
+            }
+
             match &channel {
                 Channel::DirectMessage {
                     last_message_id, ..
@@ -1147,7 +1198,7 @@ impl Message {
                                 },
                                 clear: vec![],
                             }
-                            .p(channel.id().to_string())
+                            .p(crate::util::topic::channel_topic(db, &channel.id()).await)
                             .await;
                         }
                     }
@@ -1160,7 +1211,7 @@ impl Message {
             id: self.id.clone(),
             channel: self.channel.clone(),
         }
-        .p(self.channel.clone())
+        .p(crate::util::topic::channel_topic(db, &self.channel).await)
         .await;
         Ok(())
     }
@@ -1180,7 +1231,7 @@ impl Message {
             channel: channel.to_string(),
             ids: valid_ids,
         }
-        .p(channel.to_string())
+        .p(crate::util::topic::channel_topic(db, &channel).await)
         .await;
         Ok(())
     }
@@ -1202,7 +1253,7 @@ impl Message {
                     channel: channel_id.clone(),
                     ids: message_ids,
                 }
-                .p(channel_id)
+                .p(crate::util::topic::channel_topic(db, &channel_id).await)
                 .await;
             }
         }
@@ -1231,7 +1282,7 @@ impl Message {
             user_id: user.to_string(),
             emoji_id: emoji.to_string(),
         }
-        .p(self.channel.to_string())
+        .p(crate::util::topic::channel_topic(db, &self.channel).await)
         .await;
 
         if empty {
@@ -1252,7 +1303,7 @@ impl Message {
             channel_id: self.channel.to_string(),
             emoji_id: emoji.to_string(),
         }
-        .p(self.channel.to_string())
+        .p(crate::util::topic::channel_topic(db, &self.channel).await)
         .await;
 
         // Write to database
