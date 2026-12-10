@@ -188,9 +188,13 @@ auto_derived!(
         /// Interaction this answers, if any
         #[serde(skip_serializing_if = "Option::is_none")]
         pub interaction: Option<String>,
-        /// Name of the command this answers, if any
+        /// Name of the command this answers, if any (for a click: the
+        /// button's label or the select menu's placeholder)
         #[serde(skip_serializing_if = "Option::is_none")]
         pub command: Option<String>,
+        /// Whether `command` is a slash command or a button / select menu
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub kind: Option<super::InteractionKind>,
     }
 );
 

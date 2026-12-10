@@ -99,6 +99,8 @@ mod test {
                     embeds: None,
                     masquerade: None,
                     interactions: None,
+                    components: None,
+                    interaction: None,
                     flags: None,
                 })
                 .to_string(),

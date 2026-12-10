@@ -6,10 +6,14 @@ use revolt_models::v0;
 use revolt_permissions::ChannelPermission;
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
+use rocket_empty::EmptyResponse;
 use ulid::Ulid;
 use validator::Validate;
 
-use crate::util::interactions::{can_see_channel, load_interaction, permissions_of};
+use crate::util::interactions::{
+    can_see_channel, load_ephemeral, load_interaction, permissions_of, store_ephemeral,
+    StoredEphemeral,
+};
 
 /// # Send Private Message
 ///
@@ -48,13 +52,12 @@ pub async fn send_ephemeral(
     permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
 
-    let embeds = data.embeds.unwrap_or_default();
-    if !embeds.is_empty() {
+    if data.embeds.as_ref().is_some_and(|e| !e.is_empty()) {
         permissions.throw_if_lacking_channel_permission(ChannelPermission::SendEmbeds)?;
     }
 
     // Who sees it, and which command it answers
-    let (target_id, command) = match &data.interaction {
+    let (target_id, stored) = match &data.interaction {
         Some(id) => {
             let stored = load_interaction(id)
                 .await?
@@ -65,7 +68,7 @@ pub async fn send_ephemeral(
                 return Err(create_error!(InvalidOperation));
             }
 
-            (stored.user, Some(stored.command))
+            (stored.user.clone(), Some(stored))
         }
         None => (
             data.user.clone().ok_or_else(|| create_error!(InvalidOperation))?,
@@ -81,36 +84,7 @@ pub async fn send_ephemeral(
         return Err(create_error!(UnknownUser));
     }
 
-    // Content checks, same limits as a normal message
-    let config = config().await;
-    Message::validate_sum(&data.content, &embeds, user.limits().await.message_length)?;
-
-    if data.content.as_ref().is_none_or(|c| c.is_empty()) && embeds.is_empty() {
-        return Err(create_error!(EmptyMessage));
-    }
-
-    if embeds.len() > config.features.limits.global.message_embeds {
-        return Err(create_error!(TooManyEmbeds {
-            max: config.features.limits.global.message_embeds,
-        }));
-    }
-
-    let mut text_embeds = Vec::with_capacity(embeds.len());
-    for embed in embeds {
-        // Media would have to be bound to a stored message
-        if embed.media.is_some() {
-            return Err(create_error!(InvalidProperty));
-        }
-
-        text_embeds.push(v0::Embed::Text(v0::Text {
-            icon_url: embed.icon_url,
-            url: embed.url,
-            title: embed.title,
-            description: embed.description,
-            media: None,
-            colour: embed.colour,
-        }));
-    }
+    let text_embeds = check_body(&user, data.content.as_ref(), data.embeds).await?;
 
     let author = user
         .clone()
@@ -142,11 +116,25 @@ pub async fn send_ephemeral(
             interactions: Default::default(),
             masquerade: None,
             pinned: None,
+            components: None,
+            interaction: None,
             flags: 0,
         },
         interaction: data.interaction,
-        command,
+        kind: stored.as_ref().map(|s| s.kind),
+        command: stored.map(|s| s.command),
     };
+
+    // The bot may edit it for 15 minutes
+    store_ephemeral(
+        &ephemeral.message.id,
+        &StoredEphemeral {
+            bot: user.id.clone(),
+            user: target_user.id.clone(),
+            channel: channel.id().to_string(),
+        },
+    )
+    .await?;
 
     // Not stored anywhere, so leave a trace (no content) for moderation
     log::info!(
@@ -163,6 +151,141 @@ pub async fn send_ephemeral(
         .await;
 
     Ok(Json(ephemeral))
+}
+
+/// Check content and embeds against the same limits as a normal message and
+/// turn the embeds into text embeds
+async fn check_body(
+    user: &User,
+    content: Option<&String>,
+    embeds: Option<Vec<v0::SendableEmbed>>,
+) -> Result<Vec<v0::Embed>> {
+    let embeds = embeds.unwrap_or_default();
+    let config = config().await;
+    Message::validate_sum(&content.cloned(), &embeds, user.limits().await.message_length)?;
+
+    if content.is_none_or(|c| c.is_empty()) && embeds.is_empty() {
+        return Err(create_error!(EmptyMessage));
+    }
+
+    if embeds.len() > config.features.limits.global.message_embeds {
+        return Err(create_error!(TooManyEmbeds {
+            max: config.features.limits.global.message_embeds,
+        }));
+    }
+
+    let mut text_embeds = Vec::with_capacity(embeds.len());
+    for embed in embeds {
+        // Media would have to be bound to a stored message
+        if embed.media.is_some() {
+            return Err(create_error!(InvalidProperty));
+        }
+
+        text_embeds.push(v0::Embed::Text(v0::Text {
+            icon_url: embed.icon_url,
+            url: embed.url,
+            title: embed.title,
+            description: embed.description,
+            media: None,
+            colour: embed.colour,
+        }));
+    }
+
+    Ok(text_embeds)
+}
+
+/// # Edit Private Message
+///
+/// Bots only. Replaces the content and embeds of a private message this bot
+/// sent in the last 15 minutes, for example to turn "working on it…" into
+/// the result. Only the user who sees it gets the change. (Custom fork.)
+#[openapi(tag = "Bots")]
+#[patch("/<target>/ephemeral/<msg>", data = "<data>")]
+pub async fn edit_ephemeral(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    msg: &str,
+    data: Json<v0::DataEditEphemeral>,
+) -> Result<Json<v0::EphemeralMessageUpdate>> {
+    let data = data.into_inner();
+    data.validate().map_err(|error| {
+        create_error!(FailedValidation {
+            error: error.to_string()
+        })
+    })?;
+
+    if user.bot.is_none() {
+        return Err(create_error!(IsNotBot));
+    }
+
+    let channel = target.as_channel(db).await?;
+    let stored = load_ephemeral(msg)
+        .await?
+        .filter(|s| s.bot == user.id && s.channel == channel.id())
+        .ok_or_else(|| create_error!(NotFound))?;
+
+    let permissions = permissions_of(db, &channel, &user)
+        .await?
+        .ok_or_else(|| create_error!(NotFound))?;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
+    if data.embeds.as_ref().is_some_and(|e| !e.is_empty()) {
+        permissions.throw_if_lacking_channel_permission(ChannelPermission::SendEmbeds)?;
+    }
+
+    let text_embeds = check_body(&user, data.content.as_ref(), data.embeds).await?;
+
+    let update = v0::EphemeralMessageUpdate {
+        id: msg.to_string(),
+        channel: channel.id().to_string(),
+        content: data.content,
+        embeds: if text_embeds.is_empty() {
+            None
+        } else {
+            Some(text_embeds)
+        },
+    };
+
+    EventV1::EphemeralMessageUpdate(update.clone())
+        .p(stored.user)
+        .await;
+
+    Ok(Json(update))
+}
+
+/// # Defer Interaction
+///
+/// Bots only. Tells the user who ran the command or clicked that the bot is
+/// working on it, so their client keeps waiting (up to 15 minutes) instead of
+/// saying the bot didn't answer. Answer later with a private reply, a public
+/// reply or an edit, as usual. (Custom fork.)
+#[openapi(tag = "Bots")]
+#[post("/<target>/interactions/<id>/defer")]
+pub async fn defer_interaction(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    id: &str,
+) -> Result<EmptyResponse> {
+    if user.bot.is_none() {
+        return Err(create_error!(IsNotBot));
+    }
+
+    let channel = target.as_channel(db).await?;
+    let stored = load_interaction(id)
+        .await?
+        .filter(|s| s.bot == user.id && s.channel == channel.id())
+        .ok_or_else(|| create_error!(UnknownInteraction))?;
+
+    EventV1::InteractionDeferred(v0::InteractionDeferred {
+        id: id.to_string(),
+        channel: channel.id().to_string(),
+    })
+    .p(stored.user)
+    .await;
+
+    Ok(EmptyResponse)
 }
 
 #[cfg(test)]
@@ -258,6 +381,8 @@ mod test {
                 user: member_user.id.clone(),
                 channel: channel.id().to_string(),
                 command: "open".into(),
+                kind: v0::InteractionKind::Command,
+                message: None,
             },
         )
         .await
