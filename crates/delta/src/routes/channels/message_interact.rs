@@ -48,6 +48,18 @@ pub async fn interact(
         .ok_or_else(|| create_error!(NotFound))?;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
 
+    // 被禁言（timeout）的成员不能点：点了机器人会替他发带名字的公开回复，等于绕过禁言
+    let server = channel.server().map(|s| s.to_string());
+    let member = match &server {
+        Some(server) => db.fetch_member(server, &user.id).await.ok(),
+        None => None,
+    };
+    if member.as_ref().is_some_and(|m| m.in_timeout()) {
+        return Err(create_error!(MissingPermission {
+            permission: "SendMessage".to_string()
+        }));
+    }
+
     let message = msg.as_message_in_channel(db, channel.id()).await?;
     let unknown = || create_error!(UnknownInteraction);
 
@@ -128,11 +140,7 @@ pub async fn interact(
     )
     .await?;
 
-    let server = channel.server().map(|s| s.to_string());
-    let member = match &server {
-        Some(server) => db.fetch_member(server, &user.id).await.ok().map(Into::into),
-        None => None,
-    };
+    let member = member.map(Into::into);
 
     EventV1::ComponentInteract(v0::ComponentInteraction {
         id: id.clone(),
@@ -160,7 +168,8 @@ mod test {
         util::test::{PubSubTestHelper, TestHarness},
     };
     use redis_kiss::{get_connection, AsyncCommands};
-    use revolt_database::{events::client::EventV1, Member};
+    use iso8601_timestamp::{Duration, Timestamp};
+    use revolt_database::{events::client::EventV1, FieldsMember, Member, PartialMember};
     use revolt_models::v0;
     use rocket::http::{ContentType, Header, Status};
     use serde_json::json;
@@ -339,6 +348,53 @@ mod test {
         assert_eq!(answered.user, member_user.id);
         assert_eq!(answered.name, "好");
         assert!(matches!(answered.kind, v0::InteractionKind::Component));
+
+        // History brings back the clicker so clients can show 「某某 点了」
+        let response = harness
+            .client
+            .get(format!("{messages}?include_users=true"))
+            .header(user_header(&session.token))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let history: v0::BulkMessageResponse = response.into_json().await.unwrap();
+        let v0::BulkMessageResponse::MessagesAndUsers { users, members, .. } = history else {
+            panic!("expected users")
+        };
+        assert!(users.iter().any(|u| u.id == member_user.id));
+        assert!(members
+            .unwrap_or_default()
+            .iter()
+            .any(|m| m.id.user == member_user.id));
+
+        // Timed out members can't click (a bot reply would speak for them)
+        let mut muted = harness
+            .db
+            .fetch_member(&server.id, &member_user.id)
+            .await
+            .unwrap();
+        muted
+            .update(
+                &harness.db,
+                PartialMember {
+                    timeout: Some(Timestamp::now_utc() + Duration::seconds(600)),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+        let response = post(
+            interact.clone(),
+            user_header(&member_session.token),
+            json!({ "component": "yes" }),
+        )
+        .await;
+        assert_eq!(response.status(), Status::Forbidden);
+        muted
+            .update(&harness.db, PartialMember::default(), vec![FieldsMember::Timeout])
+            .await
+            .unwrap();
 
         // ...only with a real interaction, and only by a bot
         let response = post(

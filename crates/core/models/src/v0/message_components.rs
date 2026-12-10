@@ -220,11 +220,30 @@ fn len_in(s: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&s.chars().count())
 }
 
+/// A custom emoji id (26 character ULID) or unicode emoji. Shortcodes like
+/// `:smile:` and other plain text are refused: clients would draw them as text.
+/// ASCII is only allowed in keycaps (`1️⃣`, `#️⃣`).
 fn check_emoji(emoji: &Option<String>, what: &str) -> Result<(), String> {
-    match emoji {
-        Some(e) if !len_in(e, 1, 32) => Err(format!("{what}: emoji must be 1–32 characters")),
-        _ => Ok(()),
+    let Some(e) = emoji else { return Ok(()) };
+    if !len_in(e, 1, 32) {
+        return Err(format!("{what}: emoji must be 1–32 characters"));
     }
+    let ulid = e.len() == 26 && e.chars().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase());
+    if ulid {
+        return Ok(());
+    }
+    let keycap = e.contains('\u{20E3}');
+    let bad = e.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || (c.is_ascii() && !(keycap && (c.is_ascii_digit() || c == '#' || c == '*')))
+    });
+    if bad {
+        return Err(format!(
+            "{what}: emoji must be a unicode emoji or a custom emoji id"
+        ));
+    }
+    Ok(())
 }
 
 /// Check the component rules serde can't express. Returns a human readable error.
@@ -420,5 +439,23 @@ mod tests {
             .map(|i| serde_json::json!({ "type": "button", "id": format!("b{i}"), "label": "x" }))
             .collect();
         assert!(check_components(&rows(serde_json::json!([{ "type": "row", "items": six }]))).is_err());
+    }
+
+    #[test]
+    fn emoji_must_look_like_emoji() {
+        let button = |e: &str| rows(serde_json::json!([{ "type": "row", "items": [
+            { "type": "button", "id": "b", "label": "x", "emoji": e }
+        ] }]));
+        let option = |e: &str| rows(serde_json::json!([{ "type": "row", "items": [
+            { "type": "select", "id": "s", "options": [{ "label": "A", "value": "a", "emoji": e }] }
+        ] }]));
+        for good in ["❌", "👍🏽", "🇨🇳", "1️⃣", "#️⃣", "👨‍👩‍👧", "01HQ7Z8Y9X0W1V2T3S4R5Q6P7N"] {
+            assert_eq!(check_components(&button(good)), Ok(()), "{good}");
+            assert_eq!(check_components(&option(good)), Ok(()), "{good}");
+        }
+        for bad in [":smile:", "smile", "thumbs-up", "👍 👍", "1", "01hq7z8y9x0w1v2t3s4r5q6p7n", "\n"] {
+            assert!(check_components(&button(bad)).is_err(), "{bad}");
+            assert!(check_components(&option(bad)).is_err(), "{bad}");
+        }
     }
 }

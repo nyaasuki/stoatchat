@@ -922,6 +922,10 @@ impl Message {
                 .iter()
                 .flat_map(|m| {
                     let mut users = vec![m.author.clone()];
+                    // 机器人公开回复上方「某某 使用了 /命令」要显示这个人
+                    if let Some(interaction) = &m.interaction {
+                        users.push(interaction.user.clone());
+                    }
                     if let Some(system) = &m.system {
                         match system {
                             v0::SystemMessage::ChannelDescriptionChanged { by } => {
