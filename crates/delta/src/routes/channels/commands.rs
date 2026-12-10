@@ -263,6 +263,8 @@ pub async fn invoke_command(
             user: user.id.clone(),
             channel: channel.id().to_string(),
             command: command.name.clone(),
+            kind: v0::InteractionKind::Command,
+            message: None,
         },
     )
     .await?;

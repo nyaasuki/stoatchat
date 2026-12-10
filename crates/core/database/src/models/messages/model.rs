@@ -77,6 +77,12 @@ auto_derived_partial!(
         /// Whether or not the message in pinned
         #[serde(skip_serializing_if = "crate::if_option_false")]
         pub pinned: Option<bool>,
+        /// Buttons and select menus (bots only, custom fork)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub components: Option<Vec<v0::MessageComponent>>,
+        /// Interaction this bot message answers (custom fork)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub interaction: Option<v0::MessageInteraction>,
 
         /// Bitfield of message flags
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -210,6 +216,7 @@ auto_derived!(
     /// Optional fields on message
     pub enum FieldsMessage {
         Pinned,
+        Components,
     }
 );
 
@@ -259,6 +266,8 @@ impl Default for Message {
             masquerade: None,
             flags: None,
             pinned: None,
+            components: None,
+            interaction: None,
         }
     }
 }
@@ -372,6 +381,31 @@ impl Message {
             flags: data.flags,
             ..Default::default()
         };
+
+        // Custom fork: buttons / select menus, and the interaction a public
+        // reply answers, are for bots only
+        if data.components.is_some() || data.interaction.is_some() {
+            if !user.as_ref().is_some_and(|u| u.bot.is_some()) {
+                return Err(create_error!(IsNotBot));
+            }
+
+            if let Some(rows) = &data.components {
+                v0::check_components(rows)
+                    .map_err(|error| create_error!(FailedValidation { error }))?;
+            }
+            message.components = data.components.filter(|rows| !rows.is_empty());
+
+            if let Some(id) = &data.interaction {
+                message.interaction = Some(
+                    crate::util::interactions::interaction_for_reply(
+                        id,
+                        &message.author,
+                        &message.channel,
+                    )
+                    .await?,
+                );
+            }
+        }
 
         // Parse mentions in message.
 
@@ -1313,6 +1347,7 @@ impl Message {
     pub fn remove_field(&mut self, field: &FieldsMessage) {
         match field {
             FieldsMessage::Pinned => self.pinned = None,
+            FieldsMessage::Components => self.components = None,
         }
     }
 }

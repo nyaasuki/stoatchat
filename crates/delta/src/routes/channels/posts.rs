@@ -250,6 +250,8 @@ pub async fn create_post(
         embeds: None,
         masquerade: None,
         interactions: None,
+        components: None,
+        interaction: None,
         flags: None,
     };
     if let Err(error) = Message::create_from_api(

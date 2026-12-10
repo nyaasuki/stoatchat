@@ -128,8 +128,8 @@ bytes** (content + embed descriptions together) — about 666 Chinese characters
 | Action | Route | Body / notes | Needs |
 | --- | --- | --- | --- |
 | Who am I | `GET /users/@me` | | |
-| Send message | `POST /channels/{channel}/messages` | `{"content"?, "replies"?: [{"id","mention":bool}], "embeds"?: [SendableEmbed], "masquerade"?, "attachments"?: [file id], "interactions"?: {"reactions": [emoji], "restrict_reactions": bool}}`; header `Idempotency-Key` optional | SendMessage (+SendEmbeds, UploadFiles, Masquerade) |
-| Edit own message | `PATCH /channels/{channel}/messages/{id}` | `{"content"?, "embeds"?}` | author only |
+| Send message | `POST /channels/{channel}/messages` | `{"content"?, "replies"?: [{"id","mention":bool}], "embeds"?: [SendableEmbed], "masquerade"?, "attachments"?: [file id], "interactions"?: {"reactions": [emoji], "restrict_reactions": bool}, "components"?: [row] **[custom]** §7.8, "interaction"?: id **[custom]** §7.5}`; header `Idempotency-Key` optional | SendMessage (+SendEmbeds, UploadFiles, Masquerade) |
+| Edit own message | `PATCH /channels/{channel}/messages/{id}` | `{"content"?, "embeds"?, "components"? **[custom]**}` | author only |
 | Delete message | `DELETE /channels/{channel}/messages/{id}` | | own, or ManageMessages |
 | Fetch messages | `GET /channels/{channel}/messages?limit=50&before=<id>&include_users=true` | | ReadMessageHistory |
 | React | `PUT /channels/{channel}/messages/{id}/reactions/{emoji}` | emoji = unicode or custom emoji id | React |
@@ -150,7 +150,7 @@ bytes** (content + embed descriptions together) — about 666 Chinese characters
 SendableEmbed: `{"title"?, "description"?, "url"?, "icon_url"?, "colour"?: CSS colour, "media"?: file id}`.
 Max 5 embeds per message.
 
-## 7. Slash commands **[custom]**
+## 7. Slash commands, buttons and select menus **[custom]**
 
 Users type `/` in the desktop client, pick a command, fill options and run it.
 Running a command posts **nothing** in the channel. The bot receives a
@@ -250,8 +250,8 @@ Value JSON types: `string`, `user`, `channel`, `role` → string; `integer` →
 number; `boolean` → true/false.
 
 A bot should answer within a few seconds; the client shows a "waiting" line
-and gives up after about 15 s. If the work takes long, send a private reply
-like "处理中…" first.
+and gives up after about 15 s. If the work takes longer, **defer** first
+(§7.6): the client then keeps waiting up to 15 minutes.
 
 Every WebSocket connection of the bot receives the event. Run one connection
 per bot, or deduplicate by interaction `id`.
@@ -285,6 +285,108 @@ to or reacted to, and it is gone after the user reloads. Without
 `interaction` a bot can still send proactive private notices (for example
 "this channel closes in 5 minutes") to anyone who can see the channel. The
 server logs every private message (bot, user, channel, no content).
+
+The returned object also carries `"kind": "command" | "component"` when it
+answers an interaction (a click answers with the button label in `command`).
+
+### 7.5 Public replies show who used the command
+
+Send a normal message (`POST /channels/{channel}/messages`) with
+`"interaction": "<interaction id>"` to answer in public. The server checks the
+interaction is this bot's, in this channel and under 15 minutes old
+(otherwise `UnknownInteraction`), and stores on the message:
+
+```jsonc
+"interaction": { "id": "01J…", "user": "<who ran it / clicked>", "kind": "command", "name": "抽签" }
+// kind "component": name is the button label or the select menu placeholder
+```
+
+New clients show "某某 使用了 /抽签" (or "某某 点了 报名") above the message.
+Only bots may set `interaction`.
+
+### 7.6 Defer, and edit a private reply
+
+`POST /channels/{channel}/interactions/{interaction id}/defer` — bots only, no
+body, 204. The user who ran the command or clicked receives
+`{"type": "InteractionDeferred", "id": "01J…", "channel": "01J…"}`; their
+client shows "正在处理…" and waits up to 15 minutes instead of 15 seconds.
+Then answer as usual (private reply, public reply with `interaction`, or edit).
+
+`PATCH /channels/{channel}/ephemeral/{message id}` — bots only, body
+`{"content"?, "embeds"?}` (same rules as sending; at least one non-empty).
+Replaces a private message this bot sent in this channel in the last 15
+minutes (otherwise 404). Only the user who sees it receives
+`{"type": "EphemeralMessageUpdate", "id", "channel", "content"?, "embeds"?}`
+(absent = cleared). Typical use: send "处理中…" privately, then edit it into the
+result.
+
+### 7.7 Preset reactions
+
+`"interactions": {"reactions": ["🎮", "🎬"], "restrict_reactions": true}` on
+send (§6) puts those reactions under the message from the start, shown even
+with 0 clicks, in this order. With `restrict_reactions` users can only use
+those. The bot sees clicks as normal `MessageReact` / `MessageUnreact` events.
+Good for quick polls; use buttons (§7.8) when the bot must answer the click.
+
+### 7.8 Buttons and select menus
+
+Bots may add `"components"` when sending (§6) or editing a message: up to 5
+rows, each with 1–5 buttons or exactly one select menu. Content or embeds are
+still required (old clients only show those).
+
+```jsonc
+"components": [
+  { "type": "row", "items": [
+    { "type": "button", "id": "join", "label": "报名", "emoji": "✋", "style": "success" },
+    { "type": "button", "id": "leave", "label": "取消", "style": "danger" },
+    { "type": "button", "label": "规则", "style": "link", "url": "https://example.com/rules" }
+  ] },
+  { "type": "row", "items": [
+    { "type": "select", "id": "role", "placeholder": "选你的游戏", "min": 0, "max": 3, "options": [
+      { "label": "FF14", "value": "ff14", "emoji": "⚔️", "description": "最终幻想 14" },
+      { "label": "怪猎", "value": "mh" }
+    ] }
+  ] }
+]
+```
+
+Rules: `style` is `primary` | `secondary` (default) | `success` | `danger` |
+`link`. Non-link buttons need `id` (1–100 chars, unique in the message) and a
+`label` (≤80) or `emoji` (unicode or custom emoji id); link buttons need an
+http(s) `url` (≤512) and no `id` — clicking opens the page and never reaches
+the bot. Select menus: `id`, 1–25 `options` (`label`, `value` 1–100 chars,
+values unique; `description` ≤100, `emoji`, `default`), `min` 0–25 (default 1),
+`max` 1–25 (default 1, ≤ number of options), `placeholder` ≤100. Any item can
+be `"disabled": true`. Invalid → `FailedValidation`.
+
+Edit with `PATCH /channels/{channel}/messages/{id}` `{"components": [...]}`;
+`[]` removes them. Changing only `components` does not mark the message as
+edited — use it to update counts or close a poll (`disabled`).
+
+When a user clicks (anyone who can **see** the channel may click; sending
+messages is not needed), the server checks the component exists and isn't
+disabled, the picked values are options of the menu and their count is within
+`min`–`max`, and the bot is online and still sees the channel, then sends the
+bot only:
+
+```jsonc
+{
+  "type": "ComponentInteract",
+  "id": "01J…",          // interaction id, valid 15 minutes
+  "channel": "01J…", "server": "01J…"?,
+  "message": "01J…",     // the message the component is on
+  "component": "join",   // button / select id
+  "values": ["ff14"]?,   // select menus only
+  "user": { User }, "member": { Member }?
+}
+```
+
+Answer within 15 s or defer (§7.6), with a private reply (§7.4, `interaction`),
+a public reply (§7.5) and/or an edit of the message. Nothing is posted in the
+channel by the click itself; the clicking client shows a spinner on the
+button until one of those arrives. Clicks share the "send message" rate-limit
+bucket (§11). Selecting does not remember anything per user: if you need
+"current choice" state, keep it in the bot.
 
 ## 8. Private channels and per-member permissions **[custom]**
 
@@ -367,7 +469,7 @@ Errors are JSON: `{"type": "<ErrorType>", …extra fields, "location"?}`.
 | 403 | `CannotRemoveOwnChannelView` | the change would hide the channel from you |
 | 404 | `NotFound`, `UnknownChannel`, `UnknownUser` | |
 | 404 | `UnknownCommand` **[custom]** | no such bot / command here |
-| 404 | `UnknownInteraction` **[custom]** | interaction expired (15 min), not this bot's, or another channel |
+| 404 | `UnknownInteraction` **[custom]** | interaction expired (15 min), not this bot's, or another channel; or a click on an unknown component / a message without one |
 | 429 | body `{"retry_after": <ms>}` | rate limited, see §11 |
 | 503 | `BotOffline` **[custom]** | the bot has no WebSocket connection |
 
@@ -412,7 +514,7 @@ denies it (see §8).
 Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining`,
 `X-RateLimit-Reset-After` (ms) and `X-RateLimit-Bucket`. On 429 wait
 `Reset-After` (or the body's `retry_after`) and retry. Defaults: sending
-messages, running commands and private replies share one bucket, 7 per 7 s per
+messages, running commands, clicking buttons / select menus and private replies share one bucket, 7 per 7 s per
 user and channel; other channel routes 15 per 10 s; `/bots` routes 10 per 10 s. Slowmode applies
 to bots unless they have BypassSlowmode.
 

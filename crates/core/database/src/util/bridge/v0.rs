@@ -566,6 +566,8 @@ impl crate::Message {
             masquerade: self.masquerade.map(Into::into),
             flags: self.flags.unwrap_or_default(),
             pinned: self.pinned,
+            components: self.components,
+            interaction: self.interaction,
         }
     }
 }
@@ -595,6 +597,8 @@ impl From<crate::PartialMessage> for PartialMessage {
             masquerade: value.masquerade.map(Into::into),
             flags: value.flags,
             pinned: value.pinned,
+            components: value.components,
+            interaction: value.interaction,
         }
     }
 }
@@ -1650,6 +1654,7 @@ impl From<crate::FieldsMessage> for FieldsMessage {
     fn from(value: crate::FieldsMessage) -> Self {
         match value {
             crate::FieldsMessage::Pinned => FieldsMessage::Pinned,
+            crate::FieldsMessage::Components => FieldsMessage::Components,
         }
     }
 }
@@ -1657,6 +1662,7 @@ impl From<FieldsMessage> for crate::FieldsMessage {
     fn from(value: FieldsMessage) -> Self {
         match value {
             FieldsMessage::Pinned => crate::FieldsMessage::Pinned,
+            FieldsMessage::Components => crate::FieldsMessage::Components,
         }
     }
 }

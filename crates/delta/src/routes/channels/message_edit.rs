@@ -1,6 +1,6 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
-    Database, Message, PartialMessage, User, tasks,
+    Database, FieldsMessage, Message, PartialMessage, User, tasks,
     util::{permissions::DatabasePermissionQuery, reference::Reference},
 };
 use revolt_models::v0::{self, Embed};
@@ -55,11 +55,35 @@ pub async fn edit(
         return Err(create_error!(CannotEditMessage));
     }
 
+    // Custom fork: bots can replace or remove their buttons and select menus.
+    // Changing only those doesn't mark the message as edited.
+    let mut remove = vec![];
+    let mut partial = PartialMessage::default();
+    if let Some(rows) = edit.components {
+        if user.bot.is_none() {
+            return Err(create_error!(IsNotBot));
+        }
+
+        v0::check_components(&rows).map_err(|error| create_error!(FailedValidation { error }))?;
+        if rows.is_empty() {
+            remove.push(FieldsMessage::Components);
+        } else {
+            partial.components = Some(rows);
+        }
+    }
+
+    let components_only = edit.content.is_none() && edit.embeds.is_none();
+    if components_only {
+        if partial.components.is_none() && remove.is_empty() {
+            return Err(create_error!(EmptyMessage));
+        }
+
+        message.update(db, partial, remove).await?;
+        return Ok(Json(message.into_model(None, None)));
+    }
+
     message.edited = Some(Timestamp::now_utc());
-    let mut partial = PartialMessage {
-        edited: message.edited,
-        ..Default::default()
-    };
+    partial.edited = message.edited;
 
     // 1. Handle content update
     if let Some(content) = &edit.content {
@@ -90,7 +114,7 @@ pub async fn edit(
 
     partial.embeds = Some(new_embeds);
 
-    message.update(db, partial, vec![]).await?;
+    message.update(db, partial, remove).await?;
 
     // Queue up a task for processing embeds if the we have sufficient permissions
     if permissions.has_channel_permission(ChannelPermission::SendEmbeds) {

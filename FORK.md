@@ -157,6 +157,15 @@
 - 官方网页端不认识这两个新事件，会忽略；在网页端敲 `/…` 仍当普通消息发出。
 - 完整说明见 `developers/`（线上 https://chat2.nyaasuki.com/developers/ ，给 agent 的纯文本 `/developers/llm.md`）。改接口时一起改这两份文档。
 
+## 机器人按钮、下拉菜单和交互回应
+
+- 消息多了 `components`（仅机器人发 / 编辑时可带）：最多 5 行，每行 1–5 个按钮或 1 个文字下拉；校验在 `revolt_models::v0::check_components`。编辑时 `[]` 删掉（`FieldsMessage::Components`），只改按钮不标「已编辑」。
+- `POST /channels/{id}/messages/{msg}/interact`：能看见频道的非机器人用户点按钮 / 选下拉。校验后生成交互（和斜杠命令同一个 Redis `interaction:<id>`，`kind = component`，记下消息 id），只推 `ComponentInteract` 给机器人。和发消息同一个限流桶。
+- 机器人公开回复带 `interaction`：服务端核对后在消息上存 `interaction {id, user, kind, name}`，客户端显示「某某 使用了 /命令」或「某某 点了 按钮」。
+- `POST /channels/{id}/interactions/{interaction}/defer`：推 `InteractionDeferred` 给用户，客户端最多等 15 分钟。
+- `PATCH /channels/{id}/ephemeral/{msg}`：机器人 15 分钟内改自己的私密回复（发私密回复时记 Redis `ephemeral:<id>`），推 `EphemeralMessageUpdate` 给看的人。私密回复事件多了 `kind`。
+- 新事件都走私有话题（`<id>!`），**部署要先 events 后 api**。数据库不用迁移。
+
 ## 按成员的频道权限（私密频道）
 
 - 服务器频道多了 `user_permissions`（用户 ID → allow/deny），和 Discord 的成员权限覆盖一样，**在频道身份组覆盖之后最后生效**；单个计算和批量计算（`bulk_permissions`）都算上了。

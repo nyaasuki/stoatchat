@@ -71,6 +71,12 @@ auto_derived_partial!(
         /// Whether or not the message in pinned
         #[serde(skip_serializing_if = "crate::if_option_false")]
         pub pinned: Option<bool>,
+        /// Buttons and select menus (bots only, custom fork)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub components: Option<Vec<super::MessageComponent>>,
+        /// Interaction (slash command or click) this bot message answers (custom fork)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub interaction: Option<super::MessageInteraction>,
 
         /// Bitfield of message flags
         ///
@@ -277,6 +283,13 @@ auto_derived!(
         pub masquerade: Option<Masquerade>,
         /// Information about how this message should be interacted with
         pub interactions: Option<Interactions>,
+        /// Buttons and select menus (bots only, custom fork)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub components: Option<Vec<super::MessageComponent>>,
+        /// Id of the interaction this message answers (bots only, custom fork).
+        /// Clients show who ran the command or clicked above the message.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub interaction: Option<String>,
 
         /// Bitfield of message flags
         ///
@@ -350,6 +363,10 @@ auto_derived!(
         /// Embeds to include in the message
         #[cfg_attr(feature = "validator", validate(length(min = 0, max = 10)))]
         pub embeds: Option<Vec<SendableEmbed>>,
+        /// Replace the buttons and select menus; an empty list removes them
+        /// (bots only, custom fork)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub components: Option<Vec<super::MessageComponent>>,
     }
 
     /// Options for bulk deleting messages
@@ -387,6 +404,8 @@ auto_derived!(
     /// Optional fields on message
     pub enum FieldsMessage {
         Pinned,
+        /// Buttons and select menus (custom fork)
+        Components,
     }
 );
 

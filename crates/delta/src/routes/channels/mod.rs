@@ -16,6 +16,7 @@ mod message_clear_reactions;
 mod message_delete;
 mod message_edit;
 mod message_ephemeral;
+mod message_interact;
 mod message_fetch;
 mod message_pin;
 mod message_query;
@@ -69,6 +70,9 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         commands::list_commands,
         commands::invoke_command,
         message_ephemeral::send_ephemeral,
+        message_ephemeral::edit_ephemeral,
+        message_ephemeral::defer_interaction,
+        message_interact::interact,
         posts::list_posts,
         posts::create_post,
         posts::edit_post,

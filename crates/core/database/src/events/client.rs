@@ -3,7 +3,7 @@ use revolt_result::Error;
 use serde::{Deserialize, Serialize};
 
 use revolt_models::v0::{
-    AppendMessage, Channel, CommandInvocation, EphemeralMessage, ChannelSlowmode, ChannelUnread, ChannelVoiceState, Emoji,
+    self, AppendMessage, Channel, CommandInvocation, EphemeralMessage, ChannelSlowmode, ChannelUnread, ChannelVoiceState, Emoji,
     FieldsChannel, FieldsMember, FieldsMessage, FieldsRole, FieldsServer, FieldsUser,
     FieldsWebhook, Member, MemberCompositeKey, Message, PartialChannel, PartialEmoji,
     PartialMember, PartialMessage, PartialRole, PartialServer, PartialUser, PartialUserVoiceState,
@@ -394,6 +394,16 @@ pub enum EventV1 {
     /// A message only this user can see (custom fork).
     /// Never stored; gone after a reload.
     EphemeralMessage(EphemeralMessage),
+
+    /// A private message this user sees was changed by its bot (custom fork)
+    EphemeralMessageUpdate(v0::EphemeralMessageUpdate),
+
+    /// A user clicked a button or picked in a select menu on one of this
+    /// bot's messages (custom fork). Only sent to the bot.
+    ComponentInteract(v0::ComponentInteraction),
+
+    /// The bot is working on this user's interaction (custom fork)
+    InteractionDeferred(v0::InteractionDeferred),
 }
 
 impl EventV1 {
@@ -411,6 +421,9 @@ impl EventV1 {
             | UserMoveVoiceChannel { .. }
             | CommandInvoke(..)
             | EphemeralMessage(..)
+            | EphemeralMessageUpdate(..)
+            | ComponentInteract(..)
+            | InteractionDeferred(..)
             | ChannelCreate(Channel::DirectMessage { .. } | Channel::Group { .. })
             | ServerCreate { .. } => format!("{channel}!"),
 

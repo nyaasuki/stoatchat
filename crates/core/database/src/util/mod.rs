@@ -6,6 +6,7 @@ pub mod chunked;
 pub mod email;
 mod funcs;
 pub mod idempotency;
+pub mod interactions;
 pub mod ip;
 pub mod password;
 pub mod permissions;
