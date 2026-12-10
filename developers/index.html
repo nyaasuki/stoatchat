@@ -287,7 +287,8 @@ Content-Type: application/json
 <ul>
   <li>按钮颜色 <code>style</code>：<code>primary</code>（粉）、<code>secondary</code>（灰，默认）、<code>success</code>（绿）、<code>danger</code>（红）、<code>link</code>（链接）。任何一项都可以加 <code>"disabled": true</code> 变成不能点。</li>
   <li><code>id</code> 同一条消息里不能重复，1–100 字；按钮字最多 80，下拉选项最多 25 个。</li>
-  <li>能看见这个频道的人都能点（不需要发消息权限），所以只读的公告频道也能放「领身份组」按钮。</li>
+  <li>能看见这个频道的人都能点（不需要发消息权限），所以只读的公告频道也能放「领身份组」按钮。被禁言的成员点不了。</li>
+  <li><code>emoji</code> 要写真正的表情（如 <code>"✋"</code>）或自定义表情的 26 位 ID，<code>:smile:</code> 这种文字会被拒。</li>
   <li>改按钮：<code>PATCH /channels/{频道ID}/messages/{消息ID}</code> 带新的 <code>components</code>，传 <code>[]</code> 就删掉。只改按钮不会显示「已编辑」，适合更新人数、结束投票。</li>
 </ul>
 <p>有人点了，机器人收到（只发给机器人，频道里什么都不出现）：</p>

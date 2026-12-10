@@ -352,7 +352,8 @@ still required (old clients only show those).
 
 Rules: `style` is `primary` | `secondary` (default) | `success` | `danger` |
 `link`. Non-link buttons need `id` (1–100 chars, unique in the message) and a
-`label` (≤80) or `emoji` (unicode or custom emoji id); link buttons need an
+`label` (≤80) or `emoji` (a unicode emoji or a 26-char custom emoji id;
+shortcodes like `:smile:` and other text are refused); link buttons need an
 http(s) `url` (≤512) and no `id` — clicking opens the page and never reaches
 the bot. Select menus: `id`, 1–25 `options` (`label`, `value` 1–100 chars,
 values unique; `description` ≤100, `emoji`, `default`), `min` 0–25 (default 1),
@@ -364,7 +365,8 @@ Edit with `PATCH /channels/{channel}/messages/{id}` `{"components": [...]}`;
 edited — use it to update counts or close a poll (`disabled`).
 
 When a user clicks (anyone who can **see** the channel may click; sending
-messages is not needed), the server checks the component exists and isn't
+messages is not needed, but members in timeout get `MissingPermission`
+`SendMessage`), the server checks the component exists and isn't
 disabled, the picked values are options of the menu and their count is within
 `min`–`max`, and the bot is online and still sees the channel, then sends the
 bot only:
