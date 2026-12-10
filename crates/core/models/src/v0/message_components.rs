@@ -233,10 +233,14 @@ fn check_emoji(emoji: &Option<String>, what: &str) -> Result<(), String> {
         return Ok(());
     }
     let keycap = e.contains('\u{20E3}');
+    // Letters (any script, e.g. 「报名」) are text, not emoji; the few letter-like
+    // emoji (ℹ️ Ⓜ️) come with the emoji presentation selector U+FE0F
+    let presentation = e.contains('\u{FE0F}');
     let bad = e.chars().any(|c| {
         c.is_whitespace()
             || c.is_control()
             || (c.is_ascii() && !(keycap && (c.is_ascii_digit() || c == '#' || c == '*')))
+            || (!c.is_ascii() && c.is_alphabetic() && !presentation)
     });
     if bad {
         return Err(format!(
@@ -449,11 +453,11 @@ mod tests {
         let option = |e: &str| rows(serde_json::json!([{ "type": "row", "items": [
             { "type": "select", "id": "s", "options": [{ "label": "A", "value": "a", "emoji": e }] }
         ] }]));
-        for good in ["❌", "👍🏽", "🇨🇳", "1️⃣", "#️⃣", "👨‍👩‍👧", "01HQ7Z8Y9X0W1V2T3S4R5Q6P7N"] {
+        for good in ["❌", "👍🏽", "🇨🇳", "1️⃣", "#️⃣", "👨‍👩‍👧", "ℹ️", "Ⓜ️", "🀄", "㊗️", "01HQ7Z8Y9X0W1V2T3S4R5Q6P7N"] {
             assert_eq!(check_components(&button(good)), Ok(()), "{good}");
             assert_eq!(check_components(&option(good)), Ok(()), "{good}");
         }
-        for bad in [":smile:", "smile", "thumbs-up", "👍 👍", "1", "01hq7z8y9x0w1v2t3s4r5q6p7n", "\n"] {
+        for bad in [":smile:", "smile", "thumbs-up", "👍 👍", "1", "01hq7z8y9x0w1v2t3s4r5q6p7n", "\n", "报名", "笑", "ありがとう", "é"] {
             assert!(check_components(&button(bad)).is_err(), "{bad}");
             assert!(check_components(&option(bad)).is_err(), "{bad}");
         }
