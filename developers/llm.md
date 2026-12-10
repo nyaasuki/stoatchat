@@ -353,7 +353,8 @@ still required (old clients only show those).
 Rules: `style` is `primary` | `secondary` (default) | `success` | `danger` |
 `link`. Non-link buttons need `id` (1–100 chars, unique in the message) and a
 `label` (≤80) or `emoji` (a unicode emoji or a 26-char custom emoji id;
-shortcodes like `:smile:` and other text are refused); link buttons need an
+shortcodes like `:smile:` and other text, in any script, are refused; letter-like
+emoji such as ℹ️ Ⓜ️ 🅰️ need their U+FE0F); link buttons need an
 http(s) `url` (≤512) and no `id` — clicking opens the page and never reaches
 the bot. Select menus: `id`, 1–25 `options` (`label`, `value` 1–100 chars,
 values unique; `description` ≤100, `emoji`, `default`), `min` 0–25 (default 1),
