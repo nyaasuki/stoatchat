@@ -351,9 +351,10 @@ Content-Type: application/json
   "type": "CommandAutocomplete",
   "id": "01JK…",            // 3 秒内回答
   "command": "点歌", "focused": "歌名", "value": "晴",   // 正在打哪个参数、打了什么
-  "options": [ { "name": "几首", "value": 3 } ],         // 已经填好的其他参数
+  "options": [ { "name": "几首", "value": 3 } ],         // 已经填好的其他参数（见下）
   "channel": "01JE…", "server": "01JC…", "user": "01JD…"
 }</code></pre>
+<p><code>options</code> 里的成员、频道、身份组参数，服务器会像运行命令时一样核对：指向这里没有的、或者用户自己看不见的频道，会直接从 <code>options</code> 里去掉（不报错，因为用户可能还没打完），所以机器人拿到的都是这个人能用的。</p>
 <p>3 秒内回最多 25 个候选，<code>value</code> 的类型要和参数一样：</p>
 <pre><code>POST https://chat2.nyaasuki.com/api/channels/{频道ID}/autocomplete/{补全ID}
 

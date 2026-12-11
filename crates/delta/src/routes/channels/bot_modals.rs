@@ -241,7 +241,8 @@ mod test {
             { "name": "signup", "description": "报名" },
             { "name": "find", "description": "找歌", "options": [
                 { "name": "song", "description": "歌名", "type": "string", "required": true, "autocomplete": true },
-                { "name": "n", "description": "几首", "type": "integer" }
+                { "name": "n", "description": "几首", "type": "integer" },
+                { "name": "where", "description": "频道", "type": "channel" }
             ] }
         ]))
         .unwrap()
@@ -588,6 +589,28 @@ mod test {
         assert_eq!(event.value, "晴");
         assert_eq!(event.user, s.member_id);
         assert_eq!(event.options.len(), 1);
+
+        // A channel hint is checked like a real run: one the caller can't
+        // name here is left out, a real one is passed on
+        for (hint, kept) in [("01HZZZZZZZZZZZZZZZZZZZZZZZ", 1), (s.channel.as_str(), 2)] {
+            let response = s
+                .post(
+                    ask.clone(),
+                    s.member(),
+                    json!({ "bot": s.bot_id, "command": "find", "focused": "song", "value": "晴",
+                            "options": [{ "name": "n", "value": 3 }, { "name": "where", "value": hint }] }),
+                )
+                .await;
+            assert_eq!(response.status(), Status::Ok);
+            let event = bot_topic
+                .wait_for_event(|e| matches!(e, EventV1::CommandAutocomplete(..)))
+                .await;
+            let EventV1::CommandAutocomplete(event) = event else {
+                unreachable!()
+            };
+            assert_eq!(event.options.len(), kept, "{hint}");
+            assert!(event.options.iter().all(|o| o.name != "where" || hint == s.channel));
+        }
 
         let answer = format!("/channels/{}/autocomplete/{}", s.channel, asked.id);
 

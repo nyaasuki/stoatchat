@@ -120,6 +120,45 @@ pub async fn list_commands(
     Ok(Json(result))
 }
 
+/// Whether a user, channel or role id given as an option value points to
+/// something in this channel's place that the caller may refer to
+async fn points_here(
+    db: &Database,
+    channel: &Channel,
+    user: &User,
+    option_type: v0::CommandOptionType,
+    s: &str,
+) -> bool {
+    #[allow(deprecated)]
+    match (option_type, channel) {
+        (v0::CommandOptionType::User, Channel::TextChannel { server, .. }) => {
+            db.fetch_member(server, s).await.is_ok()
+        }
+        (
+            v0::CommandOptionType::User,
+            Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. },
+        ) => recipients.iter().any(|r| r == s),
+        // The caller must be able to see the channel they name,
+        // or it could be used to probe for (or act on) hidden channels
+        (v0::CommandOptionType::Channel, _) => match db.fetch_channel(s).await {
+            Ok(other) => {
+                let same_place = match channel.server() {
+                    Some(server) => other.server() == Some(server),
+                    None => other.id() == channel.id(),
+                };
+                same_place && can_see_channel(db, &other, user).await.unwrap_or(false)
+            }
+            Err(_) => false,
+        },
+        (v0::CommandOptionType::Role, Channel::TextChannel { server, .. }) => db
+            .fetch_server(server)
+            .await
+            .is_ok_and(|server| server.roles.contains_key(s)),
+        (v0::CommandOptionType::String, _) => true,
+        _ => false,
+    }
+}
+
 /// Check option values against the command's declared options
 async fn validate_options(
     db: &Database,
@@ -152,36 +191,7 @@ async fn validate_options(
                 return Err(format!("option `{}` is too long", value.name));
             }
 
-            #[allow(deprecated)]
-            let ok = match (option.option_type, channel) {
-                (v0::CommandOptionType::User, Channel::TextChannel { server, .. }) => {
-                    db.fetch_member(server, s).await.is_ok()
-                }
-                (
-                    v0::CommandOptionType::User,
-                    Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. },
-                ) => recipients.contains(s),
-                // The caller must be able to see the channel they name,
-                // or it could be used to probe for (or act on) hidden channels
-                (v0::CommandOptionType::Channel, _) => match db.fetch_channel(s).await {
-                    Ok(other) => {
-                        let same_place = match channel.server() {
-                            Some(server) => other.server() == Some(server),
-                            None => other.id() == channel.id(),
-                        };
-                        same_place && can_see_channel(db, &other, user).await.unwrap_or(false)
-                    }
-                    Err(_) => false,
-                },
-                (v0::CommandOptionType::Role, Channel::TextChannel { server, .. }) => db
-                    .fetch_server(server)
-                    .await
-                    .is_ok_and(|server| server.roles.contains_key(s)),
-                (v0::CommandOptionType::String, _) => true,
-                _ => false,
-            };
-
-            if !ok {
+            if !points_here(db, channel, user, option.option_type, s).await {
                 return Err(format!("option `{}` does not point to anything here", value.name));
             }
         }
@@ -356,23 +366,32 @@ pub async fn request_autocomplete(
         .find(|o| o.name == data.focused && o.autocomplete)
         .ok_or_else(|| create_error!(InvalidOperation))?;
 
-    // Other options are passed along as hints; only check they exist and fit
+    // Other options are passed along as hints. They must fit the command;
+    // users, channels and roles are checked like a real run, and one that
+    // doesn't point to anything the caller may name here is left out
+    // (it may still be half typed), so the bot never sees a hidden channel.
     let mut seen = HashSet::new();
-    for value in &data.options {
-        let ok = value.name != focused.name
-            && seen.insert(value.name.as_str())
-            && command.options.iter().any(|o| {
-                o.name == value.name && o.option_type.accepts(&value.value)
-            })
+    let mut hints = Vec::with_capacity(data.options.len());
+    for value in data.options {
+        let option = command.options.iter().find(|o| o.name == value.name);
+        let fits = value.name != focused.name
+            && seen.insert(value.name.clone())
+            && option.is_some_and(|o| o.option_type.accepts(&value.value))
             && match &value.value {
                 v0::CommandValue::String(s) => s.chars().count() <= 2000,
                 _ => true,
             };
-        if !ok {
+        let Some(option) = option.filter(|_| fits) else {
             return Err(create_error!(FailedValidation {
                 error: format!("option `{}` doesn't fit the command", value.name)
             }));
+        };
+        if let v0::CommandValue::String(s) = &value.value {
+            if !points_here(db, &channel, &user, option.option_type, s).await {
+                continue;
+            }
         }
+        hints.push(value);
     }
 
     if !revolt_presence::is_online(&bot.id).await {
@@ -396,7 +415,7 @@ pub async fn request_autocomplete(
         command: command.name.clone(),
         focused: focused.name.clone(),
         value: data.value,
-        options: data.options,
+        options: hints,
         channel: channel.id().to_string(),
         server: channel.server().map(|s| s.to_string()),
         user: user.id.clone(),

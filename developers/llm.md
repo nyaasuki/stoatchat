@@ -473,8 +473,12 @@ Mark a `string` or `integer` option with `"autocomplete": true` (not together
 with `choices`). While the user types it, their client (after a short pause)
 calls `POST /channels/{channel}/autocomplete`
 `{"bot", "command", "focused": "<option name>", "value": "<typed so far, ≤100>", "options": [ …other options already filled… ]}`
-(same checks as running the command, except the other options are only
-checked for known names and JSON types), and the bot receives:
+(same checks as running the command, except that nothing is required; the
+other options must be known and of the right type, and a `user` / `channel` /
+`role` value that doesn't point to something the caller could pass when
+running the command — e.g. a channel they can't see — is **left out** of the
+event rather than rejected, since it may still be half typed), and the bot
+receives:
 
 ```jsonc
 {
