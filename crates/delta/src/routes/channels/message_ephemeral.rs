@@ -11,8 +11,8 @@ use ulid::Ulid;
 use validator::Validate;
 
 use crate::util::interactions::{
-    can_see_channel, load_ephemeral, load_interaction, permissions_of, store_ephemeral,
-    StoredEphemeral,
+    can_see_channel, load_ephemeral, load_interaction, mark_interaction_answered, permissions_of,
+    store_ephemeral, StoredEphemeral,
 };
 
 /// # Send Private Message
@@ -124,6 +124,10 @@ pub async fn send_ephemeral(
         kind: stored.as_ref().map(|s| s.kind),
         command: stored.map(|s| s.command),
     };
+
+    if let Some(id) = &ephemeral.interaction {
+        mark_interaction_answered(id).await?;
+    }
 
     // The bot may edit it for 15 minutes
     store_ephemeral(
@@ -277,6 +281,8 @@ pub async fn defer_interaction(
         .await?
         .filter(|s| s.bot == user.id && s.channel == channel.id())
         .ok_or_else(|| create_error!(UnknownInteraction))?;
+
+    mark_interaction_answered(id).await?;
 
     EventV1::InteractionDeferred(v0::InteractionDeferred {
         id: id.to_string(),

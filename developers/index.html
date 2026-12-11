@@ -97,6 +97,7 @@ footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line);
     <li><a href="#commands">5. 斜杠命令</a></li>
     <li><a href="#ephemeral">6. 仅你可见的回复</a></li>
     <li><a href="#buttons">7. 按钮、下拉和预设回应</a></li>
+    <li><a href="#forms">7½. 弹窗表单和参数补全</a></li>
     <li><a href="#private">8. 私密频道</a></li>
     <li><a href="#example">9. 完整示例</a></li>
     <li><a href="#routes">常用接口速查</a></li>
@@ -205,6 +206,7 @@ Content-Type: application/json
   <tr><td><code>options</code></td><td>参数，最多 10 个，<b>必填的要排在前面</b>。</td></tr>
   <tr><td><code>options[].type</code></td><td><code>string</code> 文字、<code>integer</code> 整数、<code>boolean</code> 是/否、<code>user</code> 某个成员、<code>channel</code> 某个频道、<code>role</code> 某个身份组。</td></tr>
   <tr><td><code>options[].choices</code></td><td>可选。给出固定选项让用户点选，最多 25 个，只有文字和整数参数能用，例如 <code>[{"name":"半小时","value":30}]</code>。<code>value</code> 不能重复，文字值最多 100 个字。</td></tr>
+  <tr><td><code>options[].autocomplete</code></td><td>可选，<code>true</code> 表示用户打这个参数时，客户端边打边问机器人要候选（见 <a href="#forms">7½</a>）。只有文字和整数参数能用，不能和 <code>choices</code> 同时用。</td></tr>
   <tr><td><code>permissions</code></td><td>可选。用户在这个频道必须有的权限（数字，见 <a href="llm.md">权限表</a>）。没有的人在选择器里看不到这个命令。比如只给管理员用就填 1（管理频道）。只能填权限表里有的位。</td></tr>
 </table></div>
 <p>一个机器人最多 50 个命令。清单不合法时返回 400，<code>error</code> 字段会写清楚哪里不对。传 <code>{"commands": []}</code> 就是删光。</p>
@@ -303,6 +305,60 @@ Content-Type: application/json
 }</code></pre>
 <p>然后和斜杠命令一样回应：私密回复（带 <code>interaction</code>）、公开发消息（带 <code>interaction</code>，消息上方显示「某某 点了 报名」）、改原消息（比如人数 +1），或者先 <code>defer</code>。点的人那边按钮会转圈，直到收到其中一种。</p>
 <div class="tip">下拉菜单不会替每个人记住选了什么，要记的话机器人自己存。</div>
+
+<h2 id="forms"><span class="n">7½</span>弹窗表单和参数补全<span class="tag">本站</span></h2>
+<h3>① 弹窗表单</h3>
+<p>收到命令（<code>CommandInvoke</code>）或按钮点击（<code>ComponentInteract</code>）后，机器人可以给这个人弹一个填写框，比如报名、反馈。他填好提交，机器人再收到内容。</p>
+<pre><code>POST https://chat2.nyaasuki.com/api/channels/{频道ID}/interactions/{调用ID}/modal
+
+{
+  "id": "signup",                     // 自己起的表单名，提交时原样带回
+  "title": "活动报名",                  // 1–45 个字
+  "fields": [                         // 1–5 项
+    { "type": "text", "id": "name", "label": "名字", "placeholder": "群里的昵称", "max_length": 20 },
+    { "type": "text", "id": "note", "label": "想说的话", "style": "paragraph", "required": false },
+    { "type": "select", "id": "day", "label": "哪天来", "max": 2, "options": [
+      { "label": "周六", "value": "sat" }, { "label": "周日", "value": "sun" }
+    ] }
+  ]
+}</code></pre>
+<ul>
+  <li>文字框：<code>style</code> 是 <code>short</code>（一行，默认）或 <code>paragraph</code>（多行）；<code>min_length</code> / <code>max_length</code> 限字数（最多 4000）；<code>value</code> 预先填好的内容；<code>description</code> 标题下面的小字。</li>
+  <li>下拉：规则和消息上的下拉菜单一样（最多 25 个选项，<code>min</code> / <code>max</code> 默认都是 1，<code>min: 0</code> 就是可以不选）。</li>
+  <li>每项默认必填，<code>"required": false</code> 变成选填。只打空格算没填。</li>
+  <li><b>弹窗必须是这次调用的第一个回应，而且要在 15 秒内发出</b>：先回了私密消息、公开消息或者 <code>defer</code> 就不能再弹；提交表单产生的调用也不能再弹一个表单。违反时返回 400，<code>error</code> 写了原因。</li>
+</ul>
+<p>用户点提交后，服务器先按你给的规则检查一遍（必填、字数、选项），然后只发给机器人：</p>
+<pre><code>{
+  "type": "ModalSubmit",
+  "id": "01JH…",            // 新的调用 ID，15 分钟内有效，用它回复
+  "modal": "signup",        // 你起的表单名
+  "interaction": "01JG…",   // 打开表单的那次调用
+  "fields": [               // 每一项都有，顺序和表单一样
+    { "id": "name", "value": "岛风" },
+    { "id": "note", "value": "" },          // 没填的文字是空字符串
+    { "id": "day", "values": ["sat"] }      // 下拉是数组
+  ],
+  "channel": "01JE…", "server": "01JC…",
+  "message": "01JF…",       // 从按钮打开的才有
+  "user": { … }, "member": { … }
+}</code></pre>
+<p>然后照常回应这个新 <code>id</code>：私密回复、公开消息（上方显示「某某 提交了 活动报名」）、<code>defer</code>。用户关掉表单不会通知机器人。每个表单只能提交一次，15 分钟后失效。</p>
+
+<h3>② 命令参数自动补全</h3>
+<p>登记命令时给参数加 <code>"autocomplete": true</code>。用户打这个参数时，客户端停顿一下就会问机器人，机器人收到：</p>
+<pre><code>{
+  "type": "CommandAutocomplete",
+  "id": "01JK…",            // 3 秒内回答
+  "command": "点歌", "focused": "歌名", "value": "晴",   // 正在打哪个参数、打了什么
+  "options": [ { "name": "几首", "value": 3 } ],         // 已经填好的其他参数
+  "channel": "01JE…", "server": "01JC…", "user": "01JD…"
+}</code></pre>
+<p>3 秒内回最多 25 个候选，<code>value</code> 的类型要和参数一样：</p>
+<pre><code>POST https://chat2.nyaasuki.com/api/channels/{频道ID}/autocomplete/{补全ID}
+
+{ "choices": [ { "name": "晴天 — 周杰伦", "value": "qingtian" }, { "name": "晴天娃娃", "value": "wawa" } ] }</code></pre>
+<div class="tip"><b>候选只是提示。</b>用户最后可以填别的内容运行，服务器不会拿候选去核对，机器人收到命令时要自己检查。用户几乎每停一下就会问一次，回答要快（缓存、限制查询量），每个补全 ID 只能答一次，超过 3 秒就作废。</div>
 
 <h2 id="private"><span class="n">8</span>私密频道<span class="tag">本站</span></h2>
 <p>机器人可以开一个<b>只有指定几个人能看见</b>的文字或语音频道，用完再关掉。靠的是「按成员的频道权限」：除了给身份组设权限，现在也能给某一个成员单独设，而且它<b>最后生效</b>，比身份组的设置优先。</p>
@@ -451,6 +507,8 @@ connect();</code></pre>
   <tr><td>改私密回复 <span class="tag">本站</span></td><td><code>PATCH /channels/{频道}/ephemeral/{消息}</code></td><td>15 分钟内，自己发的</td></tr>
   <tr><td>先回「处理中」 <span class="tag">本站</span></td><td><code>POST /channels/{频道}/interactions/{调用}/defer</code></td><td>15 分钟内</td></tr>
   <tr><td>改按钮 / 下拉 <span class="tag">本站</span></td><td><code>PATCH /channels/{频道}/messages/{消息}</code> 带 <code>components</code></td><td>自己发的</td></tr>
+  <tr><td>弹出表单 <span class="tag">本站</span></td><td><code>POST /channels/{频道}/interactions/{调用}/modal</code></td><td>第一个回应，15 秒内</td></tr>
+  <tr><td>回答参数补全 <span class="tag">本站</span></td><td><code>POST /channels/{频道}/autocomplete/{补全}</code></td><td>3 秒内，只能一次</td></tr>
 </table></div>
 
 <h2 id="errors"><span class="n">!</span>出错了怎么办</h2>
@@ -465,14 +523,14 @@ connect();</code></pre>
   <tr><td><code>FailedValidation</code></td><td>发的内容格式不对</td><td>看 <code>error</code> 字段</td></tr>
   <tr><td><code>NotFound</code> / <code>UnknownChannel</code></td><td>东西不存在，或者机器人看不到</td><td></td></tr>
   <tr><td><code>EmptyMessage</code> / <code>PayloadTooLarge</code></td><td>消息是空的 / 太长：上限 2000 <b>字节</b>（UTF-8），中文一个字占 3 字节，大约 666 个汉字</td><td></td></tr>
-  <tr><td><code>UnknownInteraction</code> <span class="tag">本站</span></td><td>调用 ID 过期了（超过 15 分钟）或者不是这个频道的</td><td>改发普通消息，或者带 <code>user</code> 发私密消息</td></tr>
+  <tr><td><code>UnknownInteraction</code> <span class="tag">本站</span></td><td>调用 ID 过期了（超过 15 分钟）或者不是这个频道的；补全已经答过或超过 3 秒；表单已经提交过</td><td>改发普通消息，或者带 <code>user</code> 发私密消息</td></tr>
   <tr><td><code>UnknownCommand</code> <span class="tag">本站</span></td><td>（用户那边看到）没有这个命令，或者机器人不在这个频道</td><td></td></tr>
   <tr><td><code>BotOffline</code> <span class="tag">本站</span></td><td>（用户那边看到）机器人没连着 WebSocket</td><td>检查机器人进程是不是挂了</td></tr>
 </table></div>
 
 <h2 id="limits"><span class="n">⏱</span>限流和安全</h2>
 <ul>
-  <li>发消息、调用命令、私密回复共用一个限流：每个频道 7 秒内最多 7 次；其他频道操作 10 秒内 15 次。超了返回 429，响应头 <code>X-RateLimit-Reset-After</code>（或者返回体里的 <code>retry_after</code>）告诉你还要等多少毫秒。</li>
+  <li>发消息、调用命令、点按钮、提交表单、私密回复共用一个限流：每个频道 7 秒内最多 7 次；用户问参数补全每个频道 10 秒 20 次，机器人回答补全 10 秒 100 次；其他频道操作 10 秒内 15 次。超了返回 429，响应头 <code>X-RateLimit-Reset-After</code>（或者返回体里的 <code>retry_after</code>）告诉你还要等多少毫秒。</li>
   <li>频道开了慢速模式，机器人也要遵守，除非给它「绕过慢速模式」权限。</li>
   <li>令牌放环境变量或配置文件里，别写死在代码里、别提交到仓库。</li>
   <li>只给机器人它真正需要的权限。</li>

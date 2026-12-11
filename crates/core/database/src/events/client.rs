@@ -404,6 +404,20 @@ pub enum EventV1 {
 
     /// The bot is working on this user's interaction (custom fork)
     InteractionDeferred(v0::InteractionDeferred),
+
+    /// A bot opened a form for this user (custom fork)
+    ModalOpen(v0::ModalOpen),
+
+    /// A user submitted a form this bot opened (custom fork).
+    /// Only sent to the bot.
+    ModalSubmit(v0::ModalSubmission),
+
+    /// A user is typing an option of this bot's command that has
+    /// autocomplete (custom fork). Only sent to the bot.
+    CommandAutocomplete(v0::CommandAutocomplete),
+
+    /// A bot's suggestions for the option this user is typing (custom fork)
+    AutocompleteResult(v0::AutocompleteResult),
 }
 
 impl EventV1 {
@@ -424,6 +438,10 @@ impl EventV1 {
             | EphemeralMessageUpdate(..)
             | ComponentInteract(..)
             | InteractionDeferred(..)
+            | ModalOpen(..)
+            | ModalSubmit(..)
+            | CommandAutocomplete(..)
+            | AutocompleteResult(..)
             | ChannelCreate(Channel::DirectMessage { .. } | Channel::Group { .. })
             | ServerCreate { .. } => format!("{channel}!"),
 

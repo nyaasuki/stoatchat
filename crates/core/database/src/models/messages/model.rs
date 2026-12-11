@@ -404,6 +404,7 @@ impl Message {
                     )
                     .await?,
                 );
+                crate::util::interactions::mark_interaction_answered(id).await?;
             }
         }
 

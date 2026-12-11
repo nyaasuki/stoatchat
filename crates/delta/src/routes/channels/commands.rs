@@ -15,8 +15,12 @@ use rocket::{serde::json::Json, State};
 use ulid::Ulid;
 use validator::Validate;
 
+use rocket_empty::EmptyResponse;
+
 use crate::util::interactions::{
-    can_see_channel, can_talk_in_channel, store_interaction, StoredInteraction,
+    can_see_channel, can_talk_in_channel, load_autocomplete, store_autocomplete, store_interaction,
+    take_autocomplete, ulid_age_secs, StoredAutocomplete, StoredInteraction,
+    AUTOCOMPLETE_WINDOW_SECS,
 };
 
 /// Bot users that are in this channel and can see and talk in it
@@ -291,6 +295,171 @@ pub async fn invoke_command(
     .await;
 
     Ok(Json(v0::CommandInvokeResponse { id }))
+}
+
+/// # Ask For Suggestions
+///
+/// While the user types an option that has `autocomplete`, ask its bot for
+/// suggestions. The bot receives `CommandAutocomplete` and has 3 seconds to
+/// answer; its suggestions arrive as an `AutocompleteResult` event carrying
+/// the returned id. Suggestions are only hints: whatever the user finally
+/// runs goes to the bot unchecked against them. (Custom fork.)
+#[openapi(tag = "Bots")]
+#[post("/<target>/autocomplete", data = "<data>")]
+pub async fn request_autocomplete(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    data: Json<v0::DataCommandAutocomplete>,
+) -> Result<Json<v0::CommandInvokeResponse>> {
+    let data = data.into_inner();
+    data.validate().map_err(|error| {
+        create_error!(FailedValidation {
+            error: error.to_string()
+        })
+    })?;
+
+    if user.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+
+    let channel = target.as_channel(db).await?;
+    let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
+
+    let bot = db
+        .fetch_bot(&data.bot)
+        .await
+        .map_err(|_| create_error!(UnknownCommand))?;
+    let bot_user = db.fetch_user(&bot.id).await?;
+    if !can_talk_in_channel(db, &channel, &bot_user).await? {
+        return Err(create_error!(UnknownCommand));
+    }
+
+    let command = bot
+        .commands
+        .iter()
+        .find(|c| c.name == data.command)
+        .ok_or_else(|| create_error!(UnknownCommand))?;
+
+    if !may_use(command, &permissions) {
+        return Err(create_error!(MissingPermission {
+            permission: missing_permission(command.permissions.unwrap_or_default(), &permissions)
+        }));
+    }
+
+    let focused = command
+        .options
+        .iter()
+        .find(|o| o.name == data.focused && o.autocomplete)
+        .ok_or_else(|| create_error!(InvalidOperation))?;
+
+    // Other options are passed along as hints; only check they exist and fit
+    let mut seen = HashSet::new();
+    for value in &data.options {
+        let ok = value.name != focused.name
+            && seen.insert(value.name.as_str())
+            && command.options.iter().any(|o| {
+                o.name == value.name && o.option_type.accepts(&value.value)
+            })
+            && match &value.value {
+                v0::CommandValue::String(s) => s.chars().count() <= 2000,
+                _ => true,
+            };
+        if !ok {
+            return Err(create_error!(FailedValidation {
+                error: format!("option `{}` doesn't fit the command", value.name)
+            }));
+        }
+    }
+
+    if !revolt_presence::is_online(&bot.id).await {
+        return Err(create_error!(BotOffline));
+    }
+
+    let id = Ulid::new().to_string();
+    store_autocomplete(
+        &id,
+        &StoredAutocomplete {
+            bot: bot.id.clone(),
+            user: user.id.clone(),
+            channel: channel.id().to_string(),
+            option_type: focused.option_type,
+        },
+    )
+    .await?;
+
+    EventV1::CommandAutocomplete(v0::CommandAutocomplete {
+        id: id.clone(),
+        command: command.name.clone(),
+        focused: focused.name.clone(),
+        value: data.value,
+        options: data.options,
+        channel: channel.id().to_string(),
+        server: channel.server().map(|s| s.to_string()),
+        user: user.id.clone(),
+    })
+    .p(bot.id.clone())
+    .await;
+
+    Ok(Json(v0::CommandInvokeResponse { id }))
+}
+
+/// # Answer With Suggestions
+///
+/// Bots only. Answer a `CommandAutocomplete` event with up to 25
+/// suggestions, within 3 seconds. Each request can be answered once.
+/// (Custom fork.)
+#[openapi(tag = "Bots")]
+#[post("/<target>/autocomplete/<id>", data = "<data>")]
+pub async fn answer_autocomplete(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    id: &str,
+    data: Json<v0::DataAutocompleteChoices>,
+) -> Result<EmptyResponse> {
+    let data = data.into_inner();
+    data.validate().map_err(|error| {
+        create_error!(FailedValidation {
+            error: error.to_string()
+        })
+    })?;
+
+    if user.bot.is_none() {
+        return Err(create_error!(IsNotBot));
+    }
+
+    let channel = target.as_channel(db).await?;
+
+    let late = ulid_age_secs(id).is_none_or(|age| age > AUTOCOMPLETE_WINDOW_SECS as f64);
+    let mine = |s: &StoredAutocomplete| s.bot == user.id && s.channel == channel.id();
+    let stored = load_autocomplete(id)
+        .await?
+        .filter(|s| mine(s) && !late)
+        .ok_or_else(|| create_error!(UnknownInteraction))?;
+
+    // Check before using up the request, so a mistake can be corrected in time
+    v0::check_choices(&data.choices, stored.option_type)
+        .map_err(|error| create_error!(FailedValidation { error }))?;
+
+    // Only the first answer gets through
+    let stored = take_autocomplete(id)
+        .await?
+        .filter(mine)
+        .ok_or_else(|| create_error!(UnknownInteraction))?;
+
+    EventV1::AutocompleteResult(v0::AutocompleteResult {
+        id: id.to_string(),
+        channel: channel.id().to_string(),
+        choices: data.choices,
+    })
+    .p(stored.user)
+    .await;
+
+    Ok(EmptyResponse)
 }
 
 #[cfg(test)]

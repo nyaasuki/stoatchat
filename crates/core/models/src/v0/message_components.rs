@@ -119,6 +119,8 @@ auto_derived!(
         Command,
         /// A button or select menu
         Component,
+        /// A submitted form (`name` is the form's title)
+        Modal,
     }
 
     /// The interaction a bot's public reply answers.
@@ -223,7 +225,7 @@ fn len_in(s: &str, min: usize, max: usize) -> bool {
 /// A custom emoji id (26 character ULID) or unicode emoji. Shortcodes like
 /// `:smile:` and other plain text are refused: clients would draw them as text.
 /// ASCII is only allowed in keycaps (`1️⃣`, `#️⃣`).
-fn check_emoji(emoji: &Option<String>, what: &str) -> Result<(), String> {
+pub(crate) fn check_emoji(emoji: &Option<String>, what: &str) -> Result<(), String> {
     let Some(e) = emoji else { return Ok(()) };
     if !len_in(e, 1, 32) {
         return Err(format!("{what}: emoji must be 1–32 characters"));

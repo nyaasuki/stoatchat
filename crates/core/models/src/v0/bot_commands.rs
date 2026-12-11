@@ -73,6 +73,12 @@ auto_derived!(
         #[serde(skip_serializing_if = "Vec::is_empty", default)]
         #[cfg_attr(feature = "validator", validate)]
         pub choices: Vec<CommandChoice>,
+        /// Ask the bot for suggestions while the user types this option
+        /// (string and integer options only, not together with `choices`).
+        /// The bot gets `CommandAutocomplete` and answers with
+        /// `POST /channels/{id}/autocomplete/{autocomplete_id}` within 3 seconds.
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub autocomplete: bool,
     }
 
     /// A slash command registered by a bot
@@ -158,6 +164,67 @@ auto_derived!(
         /// Member object of that user, if in a server
         #[serde(skip_serializing_if = "Option::is_none")]
         pub member: Option<Member>,
+    }
+
+    /// Ask a bot for suggestions for the option the user is typing
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataCommandAutocomplete {
+        /// Id of the bot whose command it is
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub bot: String,
+        /// Command name without the leading `/`
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        pub command: String,
+        /// Name of the option being typed (must have `autocomplete`)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        pub focused: String,
+        /// What the user has typed so far for it (may be empty)
+        #[cfg_attr(feature = "validator", validate(length(max = 100)))]
+        #[serde(default)]
+        pub value: String,
+        /// Other options already filled in; only their names and types are checked
+        #[serde(default)]
+        pub options: Vec<CommandOptionValue>,
+    }
+
+    /// Request for suggestions, as delivered to the bot
+    pub struct CommandAutocomplete {
+        /// Autocomplete id; answer with
+        /// `POST /channels/{channel}/autocomplete/{id}` within 3 seconds
+        pub id: String,
+        /// Command name
+        pub command: String,
+        /// Name of the option being typed
+        pub focused: String,
+        /// What the user has typed so far for it
+        pub value: String,
+        /// Other options already filled in (not validated beyond name and type)
+        pub options: Vec<CommandOptionValue>,
+        /// Channel the user is typing in
+        pub channel: String,
+        /// Server the channel belongs to, if any
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server: Option<String>,
+        /// Id of the user who is typing
+        pub user: String,
+    }
+
+    /// A bot's suggestions
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataAutocompleteChoices {
+        /// Up to 25 suggestions; values must match the option's type
+        #[cfg_attr(feature = "validator", validate)]
+        pub choices: Vec<CommandChoice>,
+    }
+
+    /// A bot's suggestions, as delivered to the user who asked
+    pub struct AutocompleteResult {
+        /// Autocomplete id returned when asking
+        pub id: String,
+        /// Channel
+        pub channel: String,
+        /// Suggestions (may be empty)
+        pub choices: Vec<CommandChoice>,
     }
 
     /// Private message only one user can see
@@ -290,34 +357,65 @@ impl BotCommand {
                 ));
             }
 
-            for (j, choice) in option.choices.iter().enumerate() {
-                if let CommandValue::String(value) = &choice.value {
-                    if value.chars().count() > 100 {
-                        return Err(format!(
-                            "`{}`: choice `{}` of `{}` is longer than 100 characters",
-                            self.name, choice.name, option.name
-                        ));
-                    }
-                }
-
-                if option.choices[..j].iter().any(|c| c.value == choice.value) {
+            if option.autocomplete {
+                if !option.choices.is_empty() {
                     return Err(format!(
-                        "`{}`: option `{}` has the same choice value twice",
+                        "`{}`: option `{}` can't have both choices and autocomplete",
                         self.name, option.name
                     ));
                 }
-
-                if !option.option_type.accepts(&choice.value) {
+                if !matches!(
+                    option.option_type,
+                    CommandOptionType::String | CommandOptionType::Integer
+                ) {
                     return Err(format!(
-                        "`{}`: choice `{}` of `{}` has the wrong type",
-                        self.name, choice.name, option.name
+                        "`{}`: only string and integer options can autocomplete",
+                        self.name
                     ));
                 }
             }
+
+            check_choices(&option.choices, option.option_type).map_err(|error| {
+                format!("`{}`: option `{}`: {error}", self.name, option.name)
+            })?;
         }
 
         Ok(())
     }
+}
+
+/// Check choices (fixed ones, or a bot's autocomplete suggestions) against
+/// the option type: at most 25, string values up to 100 characters, values unique
+pub fn check_choices(choices: &[CommandChoice], option_type: CommandOptionType) -> Result<(), String> {
+    if choices.len() > MAX_COMMAND_CHOICES {
+        return Err(format!("more than {MAX_COMMAND_CHOICES} choices"));
+    }
+
+    for (j, choice) in choices.iter().enumerate() {
+        let name_len = choice.name.chars().count();
+        if !(1..=100).contains(&name_len) {
+            return Err("choice names must be 1–100 characters".to_string());
+        }
+
+        if let CommandValue::String(value) = &choice.value {
+            if value.chars().count() > 100 {
+                return Err(format!(
+                    "choice `{}` is longer than 100 characters",
+                    choice.name
+                ));
+            }
+        }
+
+        if choices[..j].iter().any(|c| c.value == choice.value) {
+            return Err("the same choice value twice".to_string());
+        }
+
+        if !option_type.accepts(&choice.value) {
+            return Err(format!("choice `{}` has the wrong type", choice.name));
+        }
+    }
+
+    Ok(())
 }
 
 /// Check a whole command list (names unique, count, each command)
@@ -347,6 +445,7 @@ mod tests {
             option_type: t,
             required,
             choices: vec![],
+            autocomplete: false,
         }
     }
 
@@ -391,7 +490,45 @@ mod tests {
         cmd.options[1].choices[0].value = CommandValue::Integer(30);
         assert!(cmd.check().is_ok());
 
-        assert!(check_bot_commands(&[cmd.clone(), cmd]).is_err(), "duplicate command");
+        assert!(check_bot_commands(&[cmd.clone(), cmd.clone()]).is_err(), "duplicate command");
+
+        cmd.options[1].autocomplete = true;
+        assert!(cmd.check().is_err(), "choices and autocomplete");
+
+        cmd.options[1].choices.clear();
+        assert!(cmd.check().is_ok());
+
+        cmd.options[0].autocomplete = true;
+        assert!(cmd.check().is_err(), "user options can't autocomplete");
+    }
+
+    #[test]
+    fn autocomplete_choices() {
+        let choice = |name: &str, value: CommandValue| CommandChoice {
+            name: name.into(),
+            value,
+        };
+        let ok = vec![
+            choice("一", CommandValue::String("1".into())),
+            choice("二", CommandValue::String("2".into())),
+        ];
+        assert!(check_choices(&ok, CommandOptionType::String).is_ok());
+        assert!(check_choices(&ok, CommandOptionType::Integer).is_err());
+        assert!(check_choices(&[], CommandOptionType::String).is_ok());
+
+        let dup = vec![ok[0].clone(), ok[0].clone()];
+        assert!(check_choices(&dup, CommandOptionType::String).is_err());
+
+        let many: Vec<_> = (0..26)
+            .map(|i| choice("x", CommandValue::Integer(i)))
+            .collect();
+        assert!(check_choices(&many, CommandOptionType::Integer).is_err());
+        assert!(check_choices(&many[..25], CommandOptionType::Integer).is_ok());
+
+        let long = vec![choice("x", CommandValue::String("a".repeat(101)))];
+        assert!(check_choices(&long, CommandOptionType::String).is_err());
+        let empty_name = vec![choice("", CommandValue::Integer(1))];
+        assert!(check_choices(&empty_name, CommandOptionType::Integer).is_err());
     }
 
     #[test]

@@ -48,12 +48,21 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                     ("users", None)
                 }
                 ("bots", _, _, _) => ("bots", None),
+                // Autocomplete (custom fork): users typing get their own
+                // bucket per channel; bots answering share one across channels
+                ("channels", Some(id), Some("autocomplete"), Method::Post) => {
+                    if request.routed_segment(3).is_some() {
+                        return ("channels/autocomplete/answer", None);
+                    }
+                    ("channels/<id>/autocomplete", Some(id))
+                }
                 ("channels", Some(id), extra, _) => {
                     // Running a command and private replies cost the same
                     // as sending a message, and so does starting a forum post,
-                    // which sends its first message (custom fork)
+                    // which sends its first message, and submitting a bot's
+                    // form (custom fork)
                     if method == Method::Post
-                        && let Some("messages" | "commands" | "ephemeral" | "posts") = extra
+                        && let Some("messages" | "commands" | "ephemeral" | "posts" | "modals") = extra
                     {
                         return ("channels/<id>/post", Some(id));
                     }
