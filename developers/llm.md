@@ -178,6 +178,12 @@ whole list; `{"commands": []}` removes all. Returns the stored list.
           "required": true                // default false
         },
         {
+          "name": "歌名",
+          "description": "边打边从机器人那里找",
+          "type": "string",
+          "autocomplete": true            // optional, string / integer only, not with choices (§7.10)
+        },
+        {
           "name": "分钟",
           "description": "多久后关闭",
           "type": "integer",
@@ -299,6 +305,7 @@ interaction is this bot's, in this channel and under 15 minutes old
 ```jsonc
 "interaction": { "id": "01J…", "user": "<who ran it / clicked>", "kind": "command", "name": "抽签" }
 // kind "component": name is the button label or the select menu placeholder
+// kind "modal": name is the title of the submitted form (§7.9)
 ```
 
 New clients show "某某 使用了 /抽签" (or "某某 点了 报名") above the message.
@@ -391,6 +398,115 @@ button until one of those arrives. Clicks share the "send message" rate-limit
 bucket (§11). Selecting does not remember anything per user: if you need
 "current choice" state, keep it in the bot.
 
+### 7.9 Forms (modals)
+
+A bot can answer a command (§7.3), a button / select menu click (§7.8) with a
+form that pops up for the user who ran or clicked it; the user fills it in and
+submits. Good for sign-ups, feedback, anything with long text or several fields.
+
+`POST /channels/{channel}/interactions/{interaction id}/modal` — bots only:
+
+```jsonc
+{
+  "id": "signup",                 // 1–100 chars, sent back with the answers
+  "title": "活动报名",              // 1–45 chars
+  "fields": [                     // 1–5, ids unique
+    { "type": "text", "id": "name", "label": "名字",   // label 1–45
+      "placeholder": "群里的昵称",   // optional, ≤100 (also on select)
+      "description": "方便点名",     // optional, ≤100, small text under the label (also on select)
+      "max_length": 20 },          // optional 1–4000 (default 4000); "min_length" 0–4000 (default 0)
+    { "type": "text", "id": "note", "label": "备注",
+      "style": "paragraph",        // "short" (one line, default) | "paragraph"
+      "required": false,           // default true; a required field can't be blank or only spaces
+      "value": "无" },              // optional prefilled text, ≤ max_length
+    { "type": "select", "id": "day", "label": "哪天来",
+      "min": 1, "max": 2,          // same rules and defaults as a select menu (§7.8); min 0 = optional
+      "options": [ { "label": "周六", "value": "sat" }, { "label": "周日", "value": "sun", "default": true } ] }
+  ]
+}
+```
+
+Response `{"id": "<form id>"}`. Rules, checked in this order after the body:
+the interaction is this bot's and in this channel (else `404
+UnknownInteraction`); it isn't itself a submitted form; it is **at most 15
+seconds old**; the form is the bot's **first answer** to it — no private reply,
+public reply or defer before (a form *is* the answer, so don't defer first; if
+you may need a form, decide quickly). Breaking one of these → `400
+FailedValidation` saying which. The user receives
+`{"type": "ModalOpen", "id", "interaction", "channel", "bot", "title", "fields"}`
+and their client pops the form up (only on the device that started it).
+
+The client submits with `POST /channels/{channel}/modals/{form id}`
+`{"fields": [{"id": "name", "value": "岛风"}, {"id": "day", "values": ["sat"]}]}`
+— once, within 15 minutes; members in timeout can't. The server checks every
+answer against the form (lengths, required, picks are options and within
+`min`–`max`) and that the bot is online and still sees the channel, then
+sends the bot only:
+
+```jsonc
+{
+  "type": "ModalSubmit",
+  "id": "01J…",            // NEW interaction id, valid 15 minutes
+  "modal": "signup",        // your form id
+  "interaction": "01J…",   // the interaction that opened the form
+  "fields": [               // every field, in the form's order
+    { "id": "name", "value": "岛风" },
+    { "id": "note", "value": "" },        // blank optional text → ""
+    { "id": "day", "values": ["sat"] }    // unpicked optional menu → []
+  ],
+  "channel": "01J…", "server": "01J…"?,
+  "message": "01J…"?,      // when a button / select menu opened the form
+  "user": { User }, "member": { Member }?
+}
+```
+
+Answer the new `id` like a command: private reply (§7.4), public reply
+(§7.5 — shown as "某某 提交了 活动报名", `kind: "modal"`, `name` = the form's
+title), defer (§7.6), or editing the message. A submitted form can't open
+another form. If the user closes the form nothing is sent. Submitting shares
+the "send message" rate-limit bucket (§11). Still treat answers as untrusted
+user input (they are checked only against the form's shape).
+
+### 7.10 Autocomplete
+
+Mark a `string` or `integer` option with `"autocomplete": true` (not together
+with `choices`). While the user types it, their client (after a short pause)
+calls `POST /channels/{channel}/autocomplete`
+`{"bot", "command", "focused": "<option name>", "value": "<typed so far, ≤100>", "options": [ …other options already filled… ]}`
+(same checks as running the command, except that nothing is required; the
+other options must be known and of the right type, and a `user` / `channel` /
+`role` value that doesn't point to something the caller could pass when
+running the command — e.g. a channel they can't see — is **left out** of the
+event rather than rejected, since it may still be half typed), and the bot
+receives:
+
+```jsonc
+{
+  "type": "CommandAutocomplete",
+  "id": "01J…",          // answer within 3 seconds
+  "command": "点歌", "focused": "歌名", "value": "晴",
+  "options": [ { "name": "几首", "value": 3 } ],
+  "channel": "01J…", "server": "01J…"?, "user": "<user id>"
+}
+```
+
+Answer with `POST /channels/{channel}/autocomplete/{id}` — bots only, 204:
+
+```json
+{ "choices": [ { "name": "晴天 — 周杰伦", "value": "qingtian" }, { "name": "晴天娃娃", "value": "wawa" } ] }
+```
+
+Up to 25; `name` 1–100 chars, values unique, of the option's type (string ≤
+100 chars, or a number for integer options); `[]` = nothing found. Each request
+can be answered **once** and only within 3 seconds (later → `404
+UnknownInteraction`); a malformed answer → `400 FailedValidation` and you may
+still send a correct one in time. The user's client gets
+`{"type": "AutocompleteResult", "id", "channel", "choices"}` and lists them.
+Suggestions are only hints: the value the user finally runs is **not** checked
+against them — validate it in the bot. Asking has its own rate-limit bucket
+(§11); answer quickly and cheaply (cache, cap work per request), as a request
+arrives on almost every pause in typing.
+
 ## 8. Private channels and per-member permissions **[custom]**
 
 A server text or voice channel can carry permission overrides for single
@@ -472,7 +588,7 @@ Errors are JSON: `{"type": "<ErrorType>", …extra fields, "location"?}`.
 | 403 | `CannotRemoveOwnChannelView` | the change would hide the channel from you |
 | 404 | `NotFound`, `UnknownChannel`, `UnknownUser` | |
 | 404 | `UnknownCommand` **[custom]** | no such bot / command here |
-| 404 | `UnknownInteraction` **[custom]** | interaction expired (15 min), not this bot's, or another channel; or a click on an unknown component / a message without one |
+| 404 | `UnknownInteraction` **[custom]** | interaction expired (15 min), not this bot's, or another channel; or a click on an unknown component / a message without one; a form already submitted or expired; an autocomplete request already answered or older than 3 s |
 | 429 | body `{"retry_after": <ms>}` | rate limited, see §11 |
 | 503 | `BotOffline` **[custom]** | the bot has no WebSocket connection |
 
@@ -517,8 +633,9 @@ denies it (see §8).
 Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining`,
 `X-RateLimit-Reset-After` (ms) and `X-RateLimit-Bucket`. On 429 wait
 `Reset-After` (or the body's `retry_after`) and retry. Defaults: sending
-messages, running commands, clicking buttons / select menus and private replies share one bucket, 7 per 7 s per
-user and channel; other channel routes 15 per 10 s; `/bots` routes 10 per 10 s. Slowmode applies
+messages, running commands, clicking buttons / select menus, submitting forms and private replies share one bucket, 7 per 7 s per
+user and channel; asking for autocomplete 20 per 10 s per user and channel; a bot answering autocomplete 100 per 10 s across
+all channels; other channel routes 15 per 10 s; `/bots` routes 10 per 10 s. Slowmode applies
 to bots unless they have BypassSlowmode.
 
 ## 12. Minimal bot (Node.js 22+, no dependencies)

@@ -574,6 +574,8 @@ mod tests {
 
         assert_eq!(ratelimits.defaults.get("users/patch"), Some(&(2, 15)));
         assert_eq!(ratelimits.defaults.get("channels/<id>/post"), Some(&(7, 7)));
+        assert_eq!(ratelimits.defaults.get("channels/<id>/autocomplete"), Some(&(20, 10)));
+        assert_eq!(ratelimits.defaults.get("channels/autocomplete/answer"), Some(&(100, 10)));
         assert_eq!(ratelimits.fallback, (10, 10));
         assert!(ratelimits.overrides.is_empty());
     }

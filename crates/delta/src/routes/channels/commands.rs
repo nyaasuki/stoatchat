@@ -15,8 +15,12 @@ use rocket::{serde::json::Json, State};
 use ulid::Ulid;
 use validator::Validate;
 
+use rocket_empty::EmptyResponse;
+
 use crate::util::interactions::{
-    can_see_channel, can_talk_in_channel, store_interaction, StoredInteraction,
+    can_see_channel, can_talk_in_channel, load_autocomplete, store_autocomplete, store_interaction,
+    take_autocomplete, ulid_age_secs, StoredAutocomplete, StoredInteraction,
+    AUTOCOMPLETE_WINDOW_SECS,
 };
 
 /// Bot users that are in this channel and can see and talk in it
@@ -116,6 +120,45 @@ pub async fn list_commands(
     Ok(Json(result))
 }
 
+/// Whether a user, channel or role id given as an option value points to
+/// something in this channel's place that the caller may refer to
+async fn points_here(
+    db: &Database,
+    channel: &Channel,
+    user: &User,
+    option_type: v0::CommandOptionType,
+    s: &str,
+) -> bool {
+    #[allow(deprecated)]
+    match (option_type, channel) {
+        (v0::CommandOptionType::User, Channel::TextChannel { server, .. }) => {
+            db.fetch_member(server, s).await.is_ok()
+        }
+        (
+            v0::CommandOptionType::User,
+            Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. },
+        ) => recipients.iter().any(|r| r == s),
+        // The caller must be able to see the channel they name,
+        // or it could be used to probe for (or act on) hidden channels
+        (v0::CommandOptionType::Channel, _) => match db.fetch_channel(s).await {
+            Ok(other) => {
+                let same_place = match channel.server() {
+                    Some(server) => other.server() == Some(server),
+                    None => other.id() == channel.id(),
+                };
+                same_place && can_see_channel(db, &other, user).await.unwrap_or(false)
+            }
+            Err(_) => false,
+        },
+        (v0::CommandOptionType::Role, Channel::TextChannel { server, .. }) => db
+            .fetch_server(server)
+            .await
+            .is_ok_and(|server| server.roles.contains_key(s)),
+        (v0::CommandOptionType::String, _) => true,
+        _ => false,
+    }
+}
+
 /// Check option values against the command's declared options
 async fn validate_options(
     db: &Database,
@@ -148,36 +191,7 @@ async fn validate_options(
                 return Err(format!("option `{}` is too long", value.name));
             }
 
-            #[allow(deprecated)]
-            let ok = match (option.option_type, channel) {
-                (v0::CommandOptionType::User, Channel::TextChannel { server, .. }) => {
-                    db.fetch_member(server, s).await.is_ok()
-                }
-                (
-                    v0::CommandOptionType::User,
-                    Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. },
-                ) => recipients.contains(s),
-                // The caller must be able to see the channel they name,
-                // or it could be used to probe for (or act on) hidden channels
-                (v0::CommandOptionType::Channel, _) => match db.fetch_channel(s).await {
-                    Ok(other) => {
-                        let same_place = match channel.server() {
-                            Some(server) => other.server() == Some(server),
-                            None => other.id() == channel.id(),
-                        };
-                        same_place && can_see_channel(db, &other, user).await.unwrap_or(false)
-                    }
-                    Err(_) => false,
-                },
-                (v0::CommandOptionType::Role, Channel::TextChannel { server, .. }) => db
-                    .fetch_server(server)
-                    .await
-                    .is_ok_and(|server| server.roles.contains_key(s)),
-                (v0::CommandOptionType::String, _) => true,
-                _ => false,
-            };
-
-            if !ok {
+            if !points_here(db, channel, user, option.option_type, s).await {
                 return Err(format!("option `{}` does not point to anything here", value.name));
             }
         }
@@ -291,6 +305,180 @@ pub async fn invoke_command(
     .await;
 
     Ok(Json(v0::CommandInvokeResponse { id }))
+}
+
+/// # Ask For Suggestions
+///
+/// While the user types an option that has `autocomplete`, ask its bot for
+/// suggestions. The bot receives `CommandAutocomplete` and has 3 seconds to
+/// answer; its suggestions arrive as an `AutocompleteResult` event carrying
+/// the returned id. Suggestions are only hints: whatever the user finally
+/// runs goes to the bot unchecked against them. (Custom fork.)
+#[openapi(tag = "Bots")]
+#[post("/<target>/autocomplete", data = "<data>")]
+pub async fn request_autocomplete(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    data: Json<v0::DataCommandAutocomplete>,
+) -> Result<Json<v0::CommandInvokeResponse>> {
+    let data = data.into_inner();
+    data.validate().map_err(|error| {
+        create_error!(FailedValidation {
+            error: error.to_string()
+        })
+    })?;
+
+    if user.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+
+    let channel = target.as_channel(db).await?;
+    let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
+
+    let bot = db
+        .fetch_bot(&data.bot)
+        .await
+        .map_err(|_| create_error!(UnknownCommand))?;
+    let bot_user = db.fetch_user(&bot.id).await?;
+    if !can_talk_in_channel(db, &channel, &bot_user).await? {
+        return Err(create_error!(UnknownCommand));
+    }
+
+    let command = bot
+        .commands
+        .iter()
+        .find(|c| c.name == data.command)
+        .ok_or_else(|| create_error!(UnknownCommand))?;
+
+    if !may_use(command, &permissions) {
+        return Err(create_error!(MissingPermission {
+            permission: missing_permission(command.permissions.unwrap_or_default(), &permissions)
+        }));
+    }
+
+    let focused = command
+        .options
+        .iter()
+        .find(|o| o.name == data.focused && o.autocomplete)
+        .ok_or_else(|| create_error!(InvalidOperation))?;
+
+    // Other options are passed along as hints. They must fit the command;
+    // users, channels and roles are checked like a real run, and one that
+    // doesn't point to anything the caller may name here is left out
+    // (it may still be half typed), so the bot never sees a hidden channel.
+    let mut seen = HashSet::new();
+    let mut hints = Vec::with_capacity(data.options.len());
+    for value in data.options {
+        let option = command.options.iter().find(|o| o.name == value.name);
+        let fits = value.name != focused.name
+            && seen.insert(value.name.clone())
+            && option.is_some_and(|o| o.option_type.accepts(&value.value))
+            && match &value.value {
+                v0::CommandValue::String(s) => s.chars().count() <= 2000,
+                _ => true,
+            };
+        let Some(option) = option.filter(|_| fits) else {
+            return Err(create_error!(FailedValidation {
+                error: format!("option `{}` doesn't fit the command", value.name)
+            }));
+        };
+        if let v0::CommandValue::String(s) = &value.value {
+            if !points_here(db, &channel, &user, option.option_type, s).await {
+                continue;
+            }
+        }
+        hints.push(value);
+    }
+
+    if !revolt_presence::is_online(&bot.id).await {
+        return Err(create_error!(BotOffline));
+    }
+
+    let id = Ulid::new().to_string();
+    store_autocomplete(
+        &id,
+        &StoredAutocomplete {
+            bot: bot.id.clone(),
+            user: user.id.clone(),
+            channel: channel.id().to_string(),
+            option_type: focused.option_type,
+        },
+    )
+    .await?;
+
+    EventV1::CommandAutocomplete(v0::CommandAutocomplete {
+        id: id.clone(),
+        command: command.name.clone(),
+        focused: focused.name.clone(),
+        value: data.value,
+        options: hints,
+        channel: channel.id().to_string(),
+        server: channel.server().map(|s| s.to_string()),
+        user: user.id.clone(),
+    })
+    .p(bot.id.clone())
+    .await;
+
+    Ok(Json(v0::CommandInvokeResponse { id }))
+}
+
+/// # Answer With Suggestions
+///
+/// Bots only. Answer a `CommandAutocomplete` event with up to 25
+/// suggestions, within 3 seconds. Each request can be answered once.
+/// (Custom fork.)
+#[openapi(tag = "Bots")]
+#[post("/<target>/autocomplete/<id>", data = "<data>")]
+pub async fn answer_autocomplete(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    id: &str,
+    data: Json<v0::DataAutocompleteChoices>,
+) -> Result<EmptyResponse> {
+    let data = data.into_inner();
+    data.validate().map_err(|error| {
+        create_error!(FailedValidation {
+            error: error.to_string()
+        })
+    })?;
+
+    if user.bot.is_none() {
+        return Err(create_error!(IsNotBot));
+    }
+
+    let channel = target.as_channel(db).await?;
+
+    let late = ulid_age_secs(id).is_none_or(|age| age > AUTOCOMPLETE_WINDOW_SECS as f64);
+    let mine = |s: &StoredAutocomplete| s.bot == user.id && s.channel == channel.id();
+    let stored = load_autocomplete(id)
+        .await?
+        .filter(|s| mine(s) && !late)
+        .ok_or_else(|| create_error!(UnknownInteraction))?;
+
+    // Check before using up the request, so a mistake can be corrected in time
+    v0::check_choices(&data.choices, stored.option_type)
+        .map_err(|error| create_error!(FailedValidation { error }))?;
+
+    // Only the first answer gets through
+    let stored = take_autocomplete(id)
+        .await?
+        .filter(mine)
+        .ok_or_else(|| create_error!(UnknownInteraction))?;
+
+    EventV1::AutocompleteResult(v0::AutocompleteResult {
+        id: id.to_string(),
+        channel: channel.id().to_string(),
+        choices: data.choices,
+    })
+    .p(stored.user)
+    .await;
+
+    Ok(EmptyResponse)
 }
 
 #[cfg(test)]

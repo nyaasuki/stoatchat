@@ -5,6 +5,7 @@ mod channel_ack;
 mod channel_delete;
 mod channel_edit;
 mod channel_fetch;
+mod bot_modals;
 mod commands;
 mod group_add_member;
 mod group_create;
@@ -69,6 +70,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         webhook_fetch_all::fetch_webhooks,
         commands::list_commands,
         commands::invoke_command,
+        commands::request_autocomplete,
+        commands::answer_autocomplete,
+        bot_modals::open_modal,
+        bot_modals::submit_modal,
         message_ephemeral::send_ephemeral,
         message_ephemeral::edit_ephemeral,
         message_ephemeral::defer_interaction,
