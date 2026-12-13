@@ -405,7 +405,7 @@ impl User {
             .api
             .users
             .min_username_length
-            .saturating_sub(username.len());
+            .saturating_sub(username.chars().count());
         if username_length_diff > 0 {
             username.push_str(&"_".repeat(username_length_diff))
         }
@@ -1098,6 +1098,9 @@ mod tests {
 
         // Latin look-alikes are still folded next to CJK characters
         assert_eq!("a人", User::sanitise_username("Ａ人").await.unwrap());
+
+        // padding counts characters, not bytes, so a single CJK character is padded too
+        assert_eq!("人_", User::sanitise_username("人").await.unwrap());
     }
 
     #[tokio::test]
