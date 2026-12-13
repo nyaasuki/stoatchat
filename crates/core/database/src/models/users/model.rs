@@ -386,8 +386,16 @@ impl User {
     /// Sanitise a username
     ///
     /// This will clean up Unicode homoglyphs and pad to the min username length with underscores.
+    ///
+    /// Chinese, Japanese and Korean characters are kept as they are: decancer otherwise treats
+    /// many of them as look-alikes of Latin letters (人 → a, 工 → i, 口 → o, ロ → o), which
+    /// silently turns names like 机器人 into 机器a.
     async fn sanitise_username(username: &str) -> Result<String> {
-        let options = decancer::Options::default().retain_capitalization();
+        let options = decancer::Options::default()
+            .retain_capitalization()
+            .retain_chinese()
+            .retain_japanese()
+            .retain_korean();
         let mut username = decancer::cure(username, options)
             .map_err(|_| create_error!(InvalidUsername))?
             .to_string();
@@ -1080,6 +1088,16 @@ mod tests {
 
         assert_ne!(username_homoglyphs, username_homoglyphs_sanitised);
         assert_eq!("funny", username_homoglyphs_sanitised);
+    }
+
+    #[tokio::test]
+    async fn username_sanitisation_keeps_cjk() {
+        for name in ["姬气人", "人工智能", "大口山工日月", "ハロー", "안녕"] {
+            assert_eq!(name, User::sanitise_username(name).await.unwrap());
+        }
+
+        // Latin look-alikes are still folded next to CJK characters
+        assert_eq!("a人", User::sanitise_username("Ａ人").await.unwrap());
     }
 
     #[tokio::test]
